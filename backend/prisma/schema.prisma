@@ -1,0 +1,267 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model AppSettings {
+  id                      Int      @id @default(1)
+  orderCutoffTime         String   @default("20:00")
+  riderLockoutTime        String   @default("07:00")
+  lowBalanceDaysThreshold Int      @default(2)
+  updatedAt               DateTime @updatedAt
+}
+
+model User {
+  id                   String   @id @default(cuid())
+  phone                String   @unique
+  email                String?  @unique
+  name                 String
+  role                 String   @default("CONSUMER") // CONSUMER | RIDER | ADMIN
+  address              String?
+  latitude             Float?
+  longitude            Float?
+  deliveryInstructions String?
+  walletBalancePaise   Int      @default(0)
+  currentStreak        Int      @default(0)
+  longestStreak        Int      @default(0)
+  lastStreakDate       String?
+  emptyBottlesDue      Int      @default(0)
+  assignedRiderId      String?
+  routeOrder           Int      @default(0)
+  isActive             Boolean  @default(true)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  assignedRider      User?  @relation("RiderCustomers", fields: [assignedRiderId], references: [id])
+  assignedCustomers  User[] @relation("RiderCustomers")
+
+  subscriptions      Subscription[]
+  addons             OneTimeAddon[]
+  customerDeliveries Delivery[]          @relation("CustomerDeliveries")
+  riderDeliveries    Delivery[]          @relation("RiderDeliveries")
+  walletTransactions WalletTransaction[]
+  razorpayOrders     RazorpayOrder[]
+  offerRedemptions   OfferRedemption[]
+  milestoneAwards    MilestoneAward[]
+  complaints         Complaint[]
+}
+
+model Product {
+  id              String   @id @default(cuid())
+  name            String
+  unit            String
+  pricePaise      Int
+  category        String   // MILK | CURD | PANEER | GHEE | BUTTER | BUTTERMILK
+  description     String?
+  imageUrl        String?
+  usesGlassBottle Boolean  @default(false)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  subscriptions Subscription[]
+  addons        OneTimeAddon[]
+  deliveryItems DeliveryItem[]
+}
+
+model Subscription {
+  id             String   @id @default(cuid())
+  userId         String
+  productId      String
+  quantity       Int      @default(1)
+  frequency      String   // DAILY | ALTERNATE_DAYS | WEEKDAYS
+  weekdays       String?  // JSON array of 0-6 (Sun=0..Sat=6)
+  startDate      String   // YYYY-MM-DD (IST)
+  status         String   @default("ACTIVE") // ACTIVE | PAUSED | CANCELLED
+  pauseStartDate String?
+  pauseEndDate   String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user      User                   @relation(fields: [userId], references: [id])
+  product   Product                @relation(fields: [productId], references: [id])
+  overrides SubscriptionOverride[]
+}
+
+model SubscriptionOverride {
+  id             String   @id @default(cuid())
+  subscriptionId String
+  deliveryDate   String   // YYYY-MM-DD (IST)
+  action         String   // SKIP | QUANTITY_CHANGE
+  quantity       Int?
+  createdAt      DateTime @default(now())
+
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@unique([subscriptionId, deliveryDate])
+}
+
+model OneTimeAddon {
+  id           String   @id @default(cuid())
+  userId       String
+  productId    String
+  deliveryDate String   // YYYY-MM-DD (IST)
+  quantity     Int      @default(1)
+  isFreeReward Boolean  @default(false)
+  status       String   @default("ACTIVE") // ACTIVE | CANCELLED
+  createdAt    DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id])
+  product Product @relation(fields: [productId], references: [id])
+}
+
+model Delivery {
+  id                    String    @id @default(cuid())
+  deliveryDate          String    // YYYY-MM-DD (IST)
+  customerId            String
+  riderId               String?
+  routeOrder            Int       @default(0)
+  status                String    @default("PENDING") // PENDING | DELIVERED | SKIPPED | NOT_DELIVERED
+  notDeliveredReason    String?
+  totalAmountPaise      Int       @default(0)
+  discountPaise         Int       @default(0)
+  appliedOfferId        String?
+  charged               Boolean   @default(false)
+  proofPhotoUrl         String?
+  proofLat              Float?
+  proofLng              Float?
+  deliveredAt           DateTime?
+  clientActionTimestamp DateTime?
+  lastIdempotencyKey    String?   @unique
+  bottlesCollected      Int       @default(0)
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  customer User           @relation("CustomerDeliveries", fields: [customerId], references: [id])
+  rider    User?          @relation("RiderDeliveries", fields: [riderId], references: [id])
+  items    DeliveryItem[]
+
+  @@unique([deliveryDate, customerId])
+}
+
+model DeliveryItem {
+  id             String  @id @default(cuid())
+  deliveryId     String
+  productId      String
+  productName    String
+  productUnit    String
+  quantity       Int
+  unitPricePaise Int
+  lineTotalPaise Int
+  sourceType     String  // SUBSCRIPTION | ADDON | REWARD
+  subscriptionId String?
+
+  delivery Delivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  product  Product  @relation(fields: [productId], references: [id])
+}
+
+model WalletTransaction {
+  id                String   @id @default(cuid())
+  userId            String
+  type              String   // CREDIT | DEBIT | OFFER_BONUS | MILESTONE_REWARD | REFUND | ADMIN_ADJUSTMENT
+  amountPaise       Int
+  balanceAfterPaise Int
+  description       String
+  reason            String?
+  referenceType     String?
+  referenceId       String?
+  idempotencyKey    String   @unique
+  createdAt         DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+}
+
+model RazorpayOrder {
+  id                String    @id @default(cuid())
+  userId            String
+  razorpayOrderId   String    @unique
+  razorpayPaymentId String?   @unique
+  amountPaise       Int
+  offerId           String?
+  bonusPaise        Int       @default(0)
+  status            String    @default("CREATED") // CREATED | PAID | FAILED
+  verifiedAt        DateTime?
+  createdAt         DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+}
+
+model Offer {
+  id                    String   @id @default(cuid())
+  code                  String   @unique
+  title                 String
+  description           String
+  type                  String   // NEW_SUBSCRIBER_MILK_1_RUPEE | RECHARGE_BONUS | PREPAID_FREE_DAYS
+  valuePaise            Int
+  minAmountPaise        Int      @default(0)
+  durationDays          Int      @default(7)
+  eligibility           String   @default("ALL") // NEW_SUBSCRIBER | ALL
+  startDate             String   // YYYY-MM-DD (IST)
+  endDate               String   // YYYY-MM-DD (IST)
+  usageLimitPerCustomer Int      @default(1)
+  isActive              Boolean  @default(true)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  redemptions OfferRedemption[]
+}
+
+model OfferRedemption {
+  id             String   @id @default(cuid())
+  offerId        String
+  userId         String
+  discountPaise  Int
+  referenceId    String
+  idempotencyKey String   @unique
+  createdAt      DateTime @default(now())
+
+  offer Offer @relation(fields: [offerId], references: [id])
+  user  User  @relation(fields: [userId], references: [id])
+}
+
+model MilestoneAward {
+  id                String   @id @default(cuid())
+  userId            String
+  milestoneDays     Int
+  badgeName         String
+  rewardType        String   // WALLET_CREDIT | FREE_ADDON
+  rewardValuePaise  Int      @default(0)
+  rewardDescription String
+  awardedAt         DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@unique([userId, milestoneDays])
+}
+
+model Complaint {
+  id                String    @id @default(cuid())
+  userId            String
+  deliveryId        String?
+  category          String    // SPOILT | LEAKED | MISSED_DELIVERY | OTHER
+  description       String
+  photoUrl          String?
+  status            String    @default("OPEN") // OPEN | RESOLVED | REJECTED
+  refundAmountPaise Int       @default(0)
+  adminNote         String?
+  createdAt         DateTime  @default(now())
+  resolvedAt        DateTime?
+
+  user User @relation(fields: [userId], references: [id])
+}
+
+model OfflineSyncLog {
+  id               String    @id @default(cuid())
+  idempotencyKey   String    @unique
+  riderId          String
+  deliveryId       String
+  action           String
+  clientTimestamp  DateTime?
+  serverReceivedAt DateTime  @default(now())
+  result           String    // ACCEPTED | DUPLICATE | REJECTED_LOCKOUT | REJECTED_ERROR
+  message          String?
+}
