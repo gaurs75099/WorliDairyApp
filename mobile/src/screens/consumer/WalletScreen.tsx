@@ -1,0 +1,540 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Alert,
+  Modal,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { WebView } from 'react-native-webview';
+import { apiRequest } from '../../services/api';
+import { formatINR } from '../../services/format';
+
+interface WalletPayload {
+  wallet: {
+    balancePaise: number;
+    dailySpendPaise: number;
+    daysRemaining: number | null;
+    lowBalanceWarning: boolean;
+    warningMessage: string | null;
+    transactions: Array<{
+      id: string;
+      type: string;
+      amountPaise: number;
+      balanceAfterPaise: number;
+      description: string;
+      createdAt: string;
+    }>;
+  };
+  offers: Array<{
+    id: string;
+    code: string;
+    title: string;
+    description: string;
+    type: string;
+    valuePaise: number;
+    minAmountPaise: number;
+    isEligible: boolean;
+  }>;
+}
+
+interface CheckoutOrder {
+  orderId: string;
+  amountPaise: number;
+  keyId: string;
+  mockMode: boolean;
+  bonusPaise: number;
+  totalWalletCreditPaise: number;
+  appliedOffer: { code: string; title: string; bonusPaise: number } | null;
+}
+
+interface Props {
+  userPhone: string;
+  userName: string;
+  onBalanceChanged: () => void;
+}
+
+export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
+  const [data, setData] = useState<WalletPayload | null>(null);
+  const [amountRupees, setAmountRupees] = useState('2000');
+  const [selectedOfferCode, setSelectedOfferCode] = useState<string>('BONUS100');
+  const [checkoutOrder, setCheckoutOrder] = useState<CheckoutOrder | null>(null);
+  const [payMethod, setPayMethod] = useState<'UPI' | 'CARD'>('UPI');
+  const [upiId, setUpiId] = useState('success@razorpay');
+  const [creating, setCreating] = useState(false);
+
+  const [statementSummary, setStatementSummary] = useState<{
+    month: string;
+    summary: {
+      deliveredCount: number;
+      skippedCount: number;
+      totalSpentPaise: number;
+      totalDiscountPaise: number;
+      totalRechargedPaise: number;
+      totalBonusPaise: number;
+    };
+  } | null>(null);
+
+  async function load() {
+    const [wRes, stRes] = await Promise.all([
+      apiRequest<WalletPayload>('/wallet'),
+      apiRequest<typeof statementSummary>('/consumer/statement'),
+    ]);
+    setData(wRes);
+    setStatementSummary(stRes);
+  }
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const amountPaise = Math.round(Number(amountRupees || 0) * 100);
+  const eligibleRechargeOffers =
+    data?.offers.filter(
+      (o) =>
+        (o.type === 'RECHARGE_BONUS' || o.type === 'PREPAID_FREE_DAYS') && o.isEligible
+    ) ?? [];
+  const previewOffer = eligibleRechargeOffers.find(
+    (o) =>
+      (selectedOfferCode ? o.code === selectedOfferCode : true) &&
+      amountPaise >= o.minAmountPaise
+  );
+
+  async function startRecharge() {
+    if (amountPaise < 100) {
+      Alert.alert('Minimum Recharge', 'Please enter at least ₹1.');
+      return;
+    }
+    setCreating(true);
+    try {
+      const order = await apiRequest<CheckoutOrder>('/wallet/razorpay/create-order', {
+        method: 'POST',
+        body: JSON.stringify({
+          amountPaise,
+          offerCode: previewOffer?.code,
+        }),
+      });
+      setCheckoutOrder(order);
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Unable to start Razorpay');
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function verifyPayment(orderId: string, paymentId: string, signature: string) {
+    try {
+      const res = await apiRequest<{ walletBalancePaise: number }>('/wallet/razorpay/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          razorpayOrderId: orderId,
+          razorpayPaymentId: paymentId,
+          razorpaySignature: signature,
+        }),
+      });
+      setCheckoutOrder(null);
+      Alert.alert(
+        'Recharge Successful!',
+        `New wallet balance: ${formatINR(res.walletBalancePaise)}`
+      );
+      await load();
+      onBalanceChanged();
+    } catch (err) {
+      Alert.alert('Verification Failed', err instanceof Error ? err.message : 'Payment error');
+    }
+  }
+
+  const razorpayHtml = checkoutOrder
+    ? `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"/></head>
+      <body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;background:#FBFBF7;">
+        <p>Opening Razorpay Test Checkout...</p>
+        <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+        <script>
+          var options = {
+            key: "${checkoutOrder.keyId}",
+            amount: "${checkoutOrder.amountPaise}",
+            currency: "INR",
+            name: "Worli Dairy",
+            description: "Prepaid Wallet Recharge",
+            order_id: "${checkoutOrder.orderId}",
+            prefill: { name: "${userName}", contact: "${userPhone}" },
+            handler: function (response) {
+              window.ReactNativeWebView.postMessage(JSON.stringify({ type: "SUCCESS", data: response }));
+            },
+            modal: {
+              ondismiss: function () {
+                window.ReactNativeWebView.postMessage(JSON.stringify({ type: "DISMISS" }));
+              }
+            }
+          };
+          var rzp = new Razorpay(options);
+          rzp.open();
+        </script>
+      </body></html>`
+    : '';
+
+  return (
+    <ScrollView contentContainerStyle={styles.container}>
+      {/* Balance Card */}
+      <View style={styles.balanceCard}>
+        <Text style={styles.balanceLabel}>PREPAID WALLET BALANCE</Text>
+        <Text style={styles.balanceValue}>
+          {data ? formatINR(data.wallet.balancePaise) : '...'}
+        </Text>
+        {data?.wallet.daysRemaining !== null && data?.wallet.daysRemaining !== undefined && (
+          <Text style={styles.daysText}>
+            Covers ~{data.wallet.daysRemaining} day(s) of your active subscription
+          </Text>
+        )}
+      </View>
+
+      {data?.wallet.lowBalanceWarning && (
+        <View style={styles.warnBox}>
+          <Text style={styles.warnText}>⚠ {data.wallet.warningMessage}</Text>
+        </View>
+      )}
+
+      {/* Recharge Box */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Recharge Wallet (Razorpay Test Mode)</Text>
+        <View style={styles.presetRow}>
+          {[500, 1000, 1800, 2000].map((amt) => (
+            <TouchableOpacity
+              key={amt}
+              onPress={() => setAmountRupees(String(amt))}
+              style={[
+                styles.amtChip,
+                Number(amountRupees) === amt && styles.amtChipActive,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.amtChipText,
+                  Number(amountRupees) === amt && styles.amtChipTextActive,
+                ]}
+              >
+                ₹{amt}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        <TextInput
+          value={amountRupees}
+          onChangeText={setAmountRupees}
+          keyboardType="numeric"
+          placeholder="Enter amount in ₹"
+          style={styles.input}
+        />
+
+        {eligibleRechargeOffers.length > 0 && (
+          <View style={styles.offerSelectBox}>
+            <Text style={styles.offerHeading}>Select Recharge Offer:</Text>
+            {eligibleRechargeOffers.map((o) => (
+              <TouchableOpacity
+                key={o.id}
+                onPress={() => {
+                  setSelectedOfferCode(o.code);
+                  if (amountPaise < o.minAmountPaise) {
+                    setAmountRupees(String(o.minAmountPaise / 100));
+                  }
+                }}
+                style={[
+                  styles.offerChoice,
+                  selectedOfferCode === o.code && styles.offerChoiceActive,
+                ]}
+              >
+                <Text style={styles.offerCode}>
+                  {o.code} — {o.title}
+                </Text>
+                <Text style={styles.offerSub}>{o.description}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
+
+        {previewOffer && (
+          <View style={styles.savingPreview}>
+            <Text style={styles.savingText}>
+              🎉 Offer Applied ({previewOffer.code}): You pay {formatINR(amountPaise)} + get{' '}
+              {formatINR(previewOffer.valuePaise)} bonus ={' '}
+              <Text style={{ fontWeight: '900' }}>
+                {formatINR(amountPaise + previewOffer.valuePaise)} credited!
+              </Text>
+            </Text>
+          </View>
+        )}
+
+        <TouchableOpacity
+          style={styles.payBtn}
+          onPress={startRecharge}
+          disabled={creating}
+        >
+          <Text style={styles.payBtnText}>
+            {creating ? 'Creating Order...' : `Pay ${formatINR(amountPaise)} via Razorpay`}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Monthly Statement */}
+      {statementSummary && (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Monthly Statement ({statementSummary.month})</Text>
+          <View style={styles.stmtGrid}>
+            <View style={styles.stmtCell}>
+              <Text style={styles.stmtLabel}>Delivered</Text>
+              <Text style={styles.stmtVal}>{statementSummary.summary.deliveredCount}</Text>
+            </View>
+            <View style={styles.stmtCell}>
+              <Text style={styles.stmtLabel}>Spent</Text>
+              <Text style={styles.stmtVal}>
+                {formatINR(statementSummary.summary.totalSpentPaise)}
+              </Text>
+            </View>
+            <View style={styles.stmtCell}>
+              <Text style={styles.stmtLabel}>Savings &amp; Bonus</Text>
+              <Text style={[styles.stmtVal, { color: '#1B6B3A' }]}>
+                {formatINR(
+                  statementSummary.summary.totalDiscountPaise +
+                    statementSummary.summary.totalBonusPaise
+                )}
+              </Text>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {/* Ledger */}
+      <Text style={styles.sectionTitle}>Wallet Ledger</Text>
+      <View style={styles.card}>
+        {data?.wallet.transactions.map((t) => {
+          const isPositive = t.amountPaise >= 0;
+          return (
+            <View key={t.id} style={styles.txnRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.txnDesc}>{t.description}</Text>
+                <Text style={styles.txnMeta}>
+                  {t.type} · Bal: {formatINR(t.balanceAfterPaise)}
+                </Text>
+              </View>
+              <Text
+                style={[
+                  styles.txnAmt,
+                  { color: isPositive ? '#16A34A' : '#DC2626' },
+                ]}
+              >
+                {isPositive ? '+' : ''}
+                {formatINR(t.amountPaise)}
+              </Text>
+            </View>
+          );
+        })}
+      </View>
+
+      {/* Razorpay Checkout Modal (Real WebView or Test Mode Sheet) */}
+      <Modal visible={Boolean(checkoutOrder)} transparent animationType="slide">
+        <View style={styles.modalBackdrop}>
+          {checkoutOrder && !checkoutOrder.mockMode && Platform.OS !== 'web' ? (
+            <View style={styles.webviewWrap}>
+              <WebView
+                source={{ html: razorpayHtml }}
+                onMessage={(e) => {
+                  const msg = JSON.parse(e.nativeEvent.data);
+                  if (msg.type === 'SUCCESS') {
+                    verifyPayment(
+                      msg.data.razorpay_order_id,
+                      msg.data.razorpay_payment_id,
+                      msg.data.razorpay_signature
+                    );
+                  } else {
+                    setCheckoutOrder(null);
+                  }
+                }}
+              />
+            </View>
+          ) : (
+            <View style={styles.modalSheet}>
+              <Text style={styles.modalTitle}>Razorpay Test Mode Checkout</Text>
+              <Text style={styles.offerSub}>Order ID: {checkoutOrder?.orderId}</Text>
+              <Text style={styles.paySummary}>
+                Pay {checkoutOrder ? formatINR(checkoutOrder.amountPaise) : ''}
+                {checkoutOrder && checkoutOrder.bonusPaise > 0
+                  ? ` (+ ${formatINR(checkoutOrder.bonusPaise)} offer bonus)`
+                  : ''}
+              </Text>
+
+              <View style={styles.presetRow}>
+                <TouchableOpacity
+                  onPress={() => setPayMethod('UPI')}
+                  style={[styles.amtChip, payMethod === 'UPI' && styles.amtChipActive]}
+                >
+                  <Text
+                    style={[
+                      styles.amtChipText,
+                      payMethod === 'UPI' && styles.amtChipTextActive,
+                    ]}
+                  >
+                    UPI (Test)
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setPayMethod('CARD')}
+                  style={[styles.amtChip, payMethod === 'CARD' && styles.amtChipActive]}
+                >
+                  <Text
+                    style={[
+                      styles.amtChipText,
+                      payMethod === 'CARD' && styles.amtChipTextActive,
+                    ]}
+                  >
+                    Card (4111...)
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {payMethod === 'UPI' ? (
+                <TextInput
+                  value={upiId}
+                  onChangeText={setUpiId}
+                  style={styles.input}
+                  placeholder="success@razorpay"
+                />
+              ) : (
+                <Text style={styles.offerSub}>
+                  Test Visa: 4111 1111 1111 1111 · Exp 12/29 · CVV 123
+                </Text>
+              )}
+
+              <View style={styles.presetRow}>
+                <TouchableOpacity
+                  style={styles.cancelBtn}
+                  onPress={() => setCheckoutOrder(null)}
+                >
+                  <Text style={styles.cancelText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.payBtn}
+                  onPress={() =>
+                    checkoutOrder &&
+                    verifyPayment(
+                      checkoutOrder.orderId,
+                      `pay_test_${Date.now()}`,
+                      'mock_valid_signature'
+                    )
+                  }
+                >
+                  <Text style={styles.payBtnText}>Simulate Payment Success</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+        </View>
+      </Modal>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { padding: 16, gap: 14, paddingBottom: 36 },
+  balanceCard: { backgroundColor: '#1B6B3A', borderRadius: 18, padding: 20 },
+  balanceLabel: { fontSize: 11, fontWeight: '800', color: '#A7F3D0' },
+  balanceValue: { fontSize: 32, fontWeight: '900', color: '#FFFFFF', marginTop: 4 },
+  daysText: { fontSize: 12, color: '#D1FAE5', marginTop: 4 },
+  warnBox: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 12,
+    padding: 12,
+  },
+  warnText: { fontSize: 12, color: '#991B1B', fontWeight: '700' },
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 10,
+  },
+  cardTitle: { fontSize: 16, fontWeight: '800', color: '#0F172A' },
+  presetRow: { flexDirection: 'row', gap: 8 },
+  amtChip: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    alignItems: 'center',
+  },
+  amtChipActive: { backgroundColor: '#1B6B3A', borderColor: '#1B6B3A' },
+  amtChipText: { fontSize: 13, fontWeight: '700', color: '#334155' },
+  amtChipTextActive: { color: '#FFFFFF' },
+  input: {
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    padding: 11,
+    fontSize: 15,
+    backgroundColor: '#F8FAFC',
+  },
+  offerSelectBox: { gap: 6 },
+  offerHeading: { fontSize: 12, fontWeight: '700', color: '#475569' },
+  offerChoice: {
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  offerChoiceActive: { borderColor: '#1B6B3A', backgroundColor: '#ECFDF5' },
+  offerCode: { fontSize: 13, fontWeight: '800', color: '#0F172A' },
+  offerSub: { fontSize: 11, color: '#64748B' },
+  savingPreview: { backgroundColor: '#FFFBEB', borderRadius: 10, padding: 10 },
+  savingText: { fontSize: 12, color: '#92400E', fontWeight: '600' },
+  payBtn: {
+    flex: 1,
+    backgroundColor: '#1B6B3A',
+    borderRadius: 12,
+    paddingVertical: 13,
+    alignItems: 'center',
+  },
+  payBtnText: { color: '#FFFFFF', fontWeight: '800', fontSize: 14 },
+  stmtGrid: { flexDirection: 'row', justifyContent: 'space-between' },
+  stmtCell: { alignItems: 'center', flex: 1 },
+  stmtLabel: { fontSize: 11, color: '#64748B' },
+  stmtVal: { fontSize: 16, fontWeight: '800', color: '#0F172A', marginTop: 2 },
+  sectionTitle: { fontSize: 16, fontWeight: '800', color: '#0F172A' },
+  txnRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+    paddingVertical: 8,
+  },
+  txnDesc: { fontSize: 13, fontWeight: '600', color: '#0F172A' },
+  txnMeta: { fontSize: 11, color: '#64748B', marginTop: 2 },
+  txnAmt: { fontSize: 14, fontWeight: '800', marginLeft: 10 },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
+  webviewWrap: { height: '85%', backgroundColor: '#fff', borderTopLeftRadius: 20, borderTopRightRadius: 20, overflow: 'hidden' },
+  modalSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    gap: 12,
+  },
+  modalTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A' },
+  paySummary: { fontSize: 15, fontWeight: '800', color: '#1B6B3A' },
+  cancelBtn: {
+    paddingHorizontal: 18,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 12,
+    justifyContent: 'center',
+  },
+  cancelText: { fontWeight: '700', color: '#475569' },
+});

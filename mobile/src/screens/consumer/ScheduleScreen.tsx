@@ -1,0 +1,512 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Alert,
+  Modal,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
+import { apiRequest } from '../../services/api';
+import { formatShortDate } from '../../services/format';
+import { HomeData } from './ConsumerHomeScreen';
+
+interface CalendarDay {
+  date: string;
+  status: string;
+  notDeliveredReason: string | null;
+  items: Array<{ productName: string; quantity: number; sourceType: string }>;
+}
+
+interface Complaint {
+  id: string;
+  category: string;
+  description: string;
+  status: string;
+  refundAmountPaise: number;
+  adminNote: string | null;
+  createdAt: string;
+}
+
+interface Props {
+  homeData: HomeData;
+  onRefresh: () => void;
+}
+
+const INSTRUCTION_PRESETS = [
+  'Leave at the door',
+  'Ring the bell',
+  'Hang the bag on the gate',
+  'Do not ring bell; leave near shoe rack',
+];
+
+export function ScheduleScreen({ homeData, onRefresh }: Props) {
+  const [calendarDays, setCalendarDays] = useState<CalendarDay[]>([]);
+  const [complaints, setComplaints] = useState<Complaint[]>([]);
+  const [instructions, setInstructions] = useState(homeData.user.deliveryInstructions ?? '');
+  const [savingInstr, setSavingInstr] = useState(false);
+
+  const [pauseModalSubId, setPauseModalSubId] = useState<string | null>(null);
+  const [pauseStart, setPauseStart] = useState(homeData.cutoffStatus.earliestEditableDate);
+  const [pauseEnd, setPauseEnd] = useState(homeData.cutoffStatus.dayAfterTomorrowIST);
+
+  const [complaintModal, setComplaintModal] = useState(false);
+  const [compCategory, setCompCategory] = useState<'SPOILT' | 'LEAKED' | 'MISSED_DELIVERY'>('LEAKED');
+  const [compDesc, setCompDesc] = useState('');
+  const [compPhoto, setCompPhoto] = useState<string | null>(null);
+
+  async function loadExtras() {
+    const [calRes, compRes] = await Promise.all([
+      apiRequest<{ days: CalendarDay[] }>('/consumer/calendar'),
+      apiRequest<{ complaints: Complaint[] }>('/consumer/complaints'),
+    ]);
+    setCalendarDays(calRes.days);
+    setComplaints(compRes.complaints);
+  }
+
+  useEffect(() => {
+    loadExtras();
+  }, [homeData]);
+
+  async function handleSkipTomorrow(subId: string, action: 'SKIP' | 'UNSKIP') {
+    try {
+      await apiRequest(`/consumer/subscriptions/${subId}/skip`, {
+        method: 'POST',
+        body: JSON.stringify({
+          deliveryDate: homeData.cutoffStatus.tomorrowIST,
+          action,
+        }),
+      });
+      Alert.alert(
+        action === 'SKIP' ? 'Skipped Tomorrow' : 'Resumed Tomorrow',
+        `Updated delivery for ${homeData.cutoffStatus.tomorrowIST}.`
+      );
+      onRefresh();
+    } catch (err) {
+      Alert.alert('Cutoff Notice', err instanceof Error ? err.message : 'Unable to update');
+    }
+  }
+
+  async function handleChangeQuantity(subId: string, nextQty: number) {
+    if (nextQty < 1) return;
+    try {
+      const res = await apiRequest<{ notice: string }>(`/consumer/subscriptions/${subId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ quantity: nextQty }),
+      });
+      Alert.alert('Quantity Updated', res.notice);
+      onRefresh();
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Unable to update quantity');
+    }
+  }
+
+  async function handleSavePause() {
+    if (!pauseModalSubId) return;
+    try {
+      const res = await apiRequest<{ notice: string }>(
+        `/consumer/subscriptions/${pauseModalSubId}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            pauseStartDate: pauseStart,
+            pauseEndDate: pauseEnd,
+          }),
+        }
+      );
+      setPauseModalSubId(null);
+      Alert.alert('Vacation Pause Saved', res.notice);
+      onRefresh();
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Invalid vacation dates');
+    }
+  }
+
+  async function handleClearPause(subId: string) {
+    await apiRequest(`/consumer/subscriptions/${subId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ pauseStartDate: null, pauseEndDate: null }),
+    });
+    onRefresh();
+  }
+
+  async function handleSaveInstructions() {
+    setSavingInstr(true);
+    try {
+      await apiRequest('/consumer/instructions', {
+        method: 'PATCH',
+        body: JSON.stringify({ deliveryInstructions: instructions }),
+      });
+      Alert.alert('Saved', 'Delivery instructions updated for your rider.');
+      onRefresh();
+    } finally {
+      setSavingInstr(false);
+    }
+  }
+
+  async function pickComplaintPhoto() {
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      base64: true,
+      quality: 0.4,
+    });
+    if (!res.canceled && res.assets[0]) {
+      const asset = res.assets[0];
+      setCompPhoto(
+        asset.base64 ? `data:image/jpeg;base64,${asset.base64}` : asset.uri
+      );
+    }
+  }
+
+  async function submitComplaint() {
+    try {
+      await apiRequest('/consumer/complaints', {
+        method: 'POST',
+        body: JSON.stringify({
+          category: compCategory,
+          description: compDesc,
+          photoUrl: compPhoto ?? undefined,
+        }),
+      });
+      setComplaintModal(false);
+      setCompDesc('');
+      setCompPhoto(null);
+      Alert.alert('Complaint Submitted', 'Our ops team will review and issue a wallet refund if applicable.');
+      loadExtras();
+    } catch (err) {
+      Alert.alert('Error', err instanceof Error ? err.message : 'Failed to submit complaint');
+    }
+  }
+
+  return (
+    <ScrollView contentContainerStyle={styles.container}>
+      {/* Active Subscriptions */}
+      <Text style={styles.sectionTitle}>My Subscriptions</Text>
+      {homeData.subscriptions.length === 0 ? (
+        <View style={styles.card}>
+          <Text style={styles.mutedText}>No active subscriptions. Visit Catalogue to start one.</Text>
+        </View>
+      ) : (
+        homeData.subscriptions.map((sub) => (
+          <View key={sub.id} style={styles.card}>
+            <View style={styles.rowBetween}>
+              <View>
+                <Text style={styles.subTitle}>
+                  {sub.product.name} ({sub.product.unit})
+                </Text>
+                <Text style={styles.mutedText}>Frequency: {sub.frequency}</Text>
+              </View>
+              <View style={styles.stepper}>
+                <TouchableOpacity
+                  style={styles.stepBtn}
+                  onPress={() => handleChangeQuantity(sub.id, sub.quantity - 1)}
+                >
+                  <Text style={styles.stepText}>-</Text>
+                </TouchableOpacity>
+                <Text style={styles.qtyText}>{sub.quantity}</Text>
+                <TouchableOpacity
+                  style={styles.stepBtn}
+                  onPress={() => handleChangeQuantity(sub.id, sub.quantity + 1)}
+                >
+                  <Text style={styles.stepText}>+</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            {sub.pauseStartDate && sub.pauseEndDate && (
+              <View style={styles.pauseBanner}>
+                <Text style={styles.pauseBannerText}>
+                  Paused: {sub.pauseStartDate} to {sub.pauseEndDate}
+                </Text>
+                <TouchableOpacity onPress={() => handleClearPause(sub.id)}>
+                  <Text style={styles.resumeLink}>Resume</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            <View style={styles.btnRow}>
+              <TouchableOpacity
+                style={styles.skipBtn}
+                onPress={() => handleSkipTomorrow(sub.id, 'SKIP')}
+              >
+                <Text style={styles.skipText}>Skip Tomorrow</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.outlineBtn}
+                onPress={() => setPauseModalSubId(sub.id)}
+              >
+                <Text style={styles.outlineText}>Vacation Pause</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ))
+      )}
+
+      {/* Delivery Calendar */}
+      <Text style={styles.sectionTitle}>Delivery Calendar</Text>
+      <View style={styles.calendarGrid}>
+        {calendarDays.map((day) => {
+          const bg =
+            day.status === 'DELIVERED'
+              ? '#DCFCE7'
+              : day.status === 'SKIPPED'
+              ? '#FEF3C7'
+              : day.status === 'NOT_DELIVERED'
+              ? '#FEE2E2'
+              : '#E0F2FE';
+          const color =
+            day.status === 'DELIVERED'
+              ? '#166534'
+              : day.status === 'SKIPPED'
+              ? '#92400E'
+              : day.status === 'NOT_DELIVERED'
+              ? '#991B1B'
+              : '#075985';
+          return (
+            <View key={day.date} style={[styles.calCell, { backgroundColor: bg }]}>
+              <Text style={styles.calDate}>{formatShortDate(day.date)}</Text>
+              <Text style={[styles.calStatus, { color }]}>{day.status.replace('_', ' ')}</Text>
+            </View>
+          );
+        })}
+      </View>
+
+      {/* Delivery Instructions */}
+      <Text style={styles.sectionTitle}>Delivery Instructions</Text>
+      <View style={styles.card}>
+        <View style={styles.presetWrap}>
+          {INSTRUCTION_PRESETS.map((p) => (
+            <TouchableOpacity
+              key={p}
+              onPress={() => setInstructions(p)}
+              style={styles.presetChip}
+            >
+              <Text style={styles.presetText}>{p}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+        <TextInput
+          value={instructions}
+          onChangeText={setInstructions}
+          placeholder="Add custom note for your morning rider..."
+          style={styles.input}
+          multiline
+        />
+        <TouchableOpacity
+          style={styles.saveBtn}
+          onPress={handleSaveInstructions}
+          disabled={savingInstr}
+        >
+          <Text style={styles.saveBtnText}>
+            {savingInstr ? 'Saving...' : 'Save Delivery Instructions'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* Support & Complaints */}
+      <View style={styles.rowBetween}>
+        <Text style={styles.sectionTitle}>Support &amp; Complaints</Text>
+        <TouchableOpacity onPress={() => setComplaintModal(true)}>
+          <Text style={styles.raiseLink}>+ Raise Complaint</Text>
+        </TouchableOpacity>
+      </View>
+      <View style={styles.card}>
+        {complaints.length === 0 ? (
+          <Text style={styles.mutedText}>No complaints raised.</Text>
+        ) : (
+          complaints.map((c) => (
+            <View key={c.id} style={styles.complaintRow}>
+              <Text style={styles.compTitle}>
+                {c.category} · {c.status}
+              </Text>
+              <Text style={styles.mutedText}>{c.description}</Text>
+              {c.adminNote && <Text style={styles.compNote}>Admin: {c.adminNote}</Text>}
+            </View>
+          ))
+        )}
+      </View>
+
+      {/* Vacation Pause Modal */}
+      <Modal visible={Boolean(pauseModalSubId)} transparent animationType="slide">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <Text style={styles.modalTitle}>Schedule Vacation Pause</Text>
+            <Text style={styles.mutedText}>
+              Dates are YYYY-MM-DD (IST). Earliest editable: {homeData.cutoffStatus.earliestEditableDate}.
+            </Text>
+            <Text style={styles.label}>Pause From</Text>
+            <TextInput value={pauseStart} onChangeText={setPauseStart} style={styles.input} />
+            <Text style={styles.label}>Pause Until (inclusive)</Text>
+            <TextInput value={pauseEnd} onChangeText={setPauseEnd} style={styles.input} />
+            <View style={styles.btnRow}>
+              <TouchableOpacity
+                style={styles.outlineBtn}
+                onPress={() => setPauseModalSubId(null)}
+              >
+                <Text style={styles.outlineText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.saveBtn} onPress={handleSavePause}>
+                <Text style={styles.saveBtnText}>Save Pause</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Complaint Modal */}
+      <Modal visible={complaintModal} transparent animationType="slide">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <Text style={styles.modalTitle}>Raise Delivery Complaint</Text>
+            <View style={styles.btnRow}>
+              {(['LEAKED', 'SPOILT', 'MISSED_DELIVERY'] as const).map((cat) => (
+                <TouchableOpacity
+                  key={cat}
+                  onPress={() => setCompCategory(cat)}
+                  style={[styles.catBtn, compCategory === cat && styles.catBtnActive]}
+                >
+                  <Text style={[styles.catBtnText, compCategory === cat && { color: '#fff' }]}>
+                    {cat.replace('_', ' ')}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <Text style={styles.label}>Description</Text>
+            <TextInput
+              value={compDesc}
+              onChangeText={setCompDesc}
+              placeholder="Describe the issue..."
+              style={styles.input}
+              multiline
+            />
+            <TouchableOpacity style={styles.outlineBtn} onPress={pickComplaintPhoto}>
+              <Text style={styles.outlineText}>
+                {compPhoto ? '✓ Photo Attached' : '📷 Attach Photo (Optional)'}
+              </Text>
+            </TouchableOpacity>
+            <View style={styles.btnRow}>
+              <TouchableOpacity
+                style={styles.outlineBtn}
+                onPress={() => setComplaintModal(false)}
+              >
+                <Text style={styles.outlineText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.saveBtn} onPress={submitComplaint}>
+                <Text style={styles.saveBtnText}>Submit</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { padding: 16, gap: 12, paddingBottom: 36 },
+  sectionTitle: { fontSize: 16, fontWeight: '800', color: '#0F172A', marginTop: 4 },
+  card: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 15,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    gap: 10,
+  },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  subTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A' },
+  mutedText: { fontSize: 12, color: '#64748B' },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  stepBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepText: { fontSize: 16, fontWeight: '800' },
+  qtyText: { fontSize: 15, fontWeight: '800' },
+  pauseBanner: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    backgroundColor: '#FEF3C7',
+    padding: 8,
+    borderRadius: 8,
+  },
+  pauseBannerText: { fontSize: 12, color: '#92400E', fontWeight: '700' },
+  resumeLink: { fontSize: 12, color: '#1B6B3A', fontWeight: '800' },
+  btnRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  skipBtn: {
+    flex: 1,
+    backgroundColor: '#FEF3C7',
+    borderRadius: 10,
+    paddingVertical: 9,
+    alignItems: 'center',
+  },
+  skipText: { color: '#92400E', fontWeight: '800', fontSize: 12 },
+  outlineBtn: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    paddingVertical: 9,
+    alignItems: 'center',
+  },
+  outlineText: { color: '#334155', fontWeight: '700', fontSize: 12 },
+  calendarGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  calCell: { width: '31%', borderRadius: 10, padding: 8 },
+  calDate: { fontSize: 11, fontWeight: '800', color: '#0F172A' },
+  calStatus: { fontSize: 10, fontWeight: '700', marginTop: 2 },
+  presetWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  presetChip: {
+    backgroundColor: '#F1F5F9',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 99,
+  },
+  presetText: { fontSize: 11, fontWeight: '600', color: '#334155' },
+  input: {
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    padding: 10,
+    fontSize: 13,
+    backgroundColor: '#F8FAFC',
+  },
+  saveBtn: {
+    flex: 1,
+    backgroundColor: '#1B6B3A',
+    borderRadius: 10,
+    paddingVertical: 11,
+    alignItems: 'center',
+  },
+  saveBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
+  raiseLink: { fontSize: 13, fontWeight: '800', color: '#1B6B3A' },
+  complaintRow: { borderBottomWidth: 1, borderBottomColor: '#F1F5F9', paddingBottom: 8 },
+  compTitle: { fontSize: 13, fontWeight: '800', color: '#0F172A' },
+  compNote: { fontSize: 12, color: '#1B6B3A', fontWeight: '600', marginTop: 2 },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
+  modalSheet: {
+    backgroundColor: '#FFFFFF',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    gap: 10,
+  },
+  modalTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A' },
+  label: { fontSize: 12, fontWeight: '700', color: '#475569' },
+  catBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    alignItems: 'center',
+  },
+  catBtnActive: { backgroundColor: '#1B6B3A', borderColor: '#1B6B3A' },
+  catBtnText: { fontSize: 10, fontWeight: '800', color: '#334155' },
+});

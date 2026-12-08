@@ -1,0 +1,36 @@
+{
+  "expo": {
+    "name": "Worli Dairy",
+    "slug": "worli-dairy-app",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "android": {
+      "package": "com.worlidairy.app",
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "CAMERA",
+        "READ_EXTERNAL_STORAGE"
+      ]
+    },
+    "web": {
+      "bundler": "metro"
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow Worli Dairy Rider app to record GPS proof of delivery."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow attaching delivery proof or complaint photos.",
+          "cameraPermission": "Allow capturing delivery proof or complaint photos."
+        }
+      ]
+    ]
+  }
+}
