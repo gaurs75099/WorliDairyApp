@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { authenticate, requireRole } from '../middleware/auth';
-import { getISTDateString, getISTTimeHHMM, isAfterRiderLockout } from '../utils/istTime';
+import { addDaysIST, getISTDateString, getISTTimeHHMM, isAfterRiderLockout } from '../utils/istTime';
 import { getAppSettings } from '../services/settingsService';
 import { ensureDeliveriesGeneratedForDate } from '../services/scheduleService';
 import {
@@ -16,18 +16,24 @@ export const riderRouter = Router();
 
 riderRouter.use('/rider', authenticate, requireRole('RIDER'));
 
-// Get today's route, load summary, and lockout status
+// Get today's (or tomorrow preview's) route, load summary, and lockout status
 riderRouter.get('/rider/route', async (req, res) => {
   const riderId = req.authUser!.id;
   const todayIST = getISTDateString();
+  const tomorrowIST = addDaysIST(todayIST, 1);
+  const requestedDate = typeof req.query.date === 'string' ? req.query.date : todayIST;
+  const targetDate = requestedDate === tomorrowIST ? tomorrowIST : todayIST;
+  const isPreview = targetDate > todayIST;
   const settings = await getAppSettings();
 
-  await ensureDeliveriesGeneratedForDate(todayIST);
-  const lockoutState = await enforceLockoutForDate(todayIST);
+  await ensureDeliveriesGeneratedForDate(targetDate);
+  const lockoutState = isPreview
+    ? { lockedCount: 0, lockedOut: false, lockoutTime: settings.riderLockoutTime }
+    : await enforceLockoutForDate(targetDate);
 
   const stops = await prisma.delivery.findMany({
     where: {
-      deliveryDate: todayIST,
+      deliveryDate: targetDate,
       riderId,
       status: { not: 'SKIPPED' },
     },
@@ -87,10 +93,15 @@ riderRouter.get('/rider/route', async (req, res) => {
   const notDeliveredCount = stops.filter((s) => s.status === 'NOT_DELIVERED').length;
 
   res.json({
-    dateIST: todayIST,
+    todayIST,
+    tomorrowIST,
+    dateIST: targetDate,
+    isPreview,
     currentTimeIST: getISTTimeHHMM(),
     lockoutTime: settings.riderLockoutTime,
-    isLockedOut: isAfterRiderLockout(settings.riderLockoutTime) || lockoutState.lockedOut,
+    isLockedOut: isPreview
+      ? false
+      : isAfterRiderLockout(settings.riderLockoutTime) || lockoutState.lockedOut,
     summary: {
       totalStops: stops.length,
       deliveredCount,

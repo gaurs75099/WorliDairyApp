@@ -5,6 +5,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -44,6 +45,7 @@ export function CatalogueScreen({
   const [qty, setQty] = useState(1);
   const [frequency, setFrequency] = useState<'DAILY' | 'ALTERNATE_DAYS' | 'WEEKDAYS'>('DAILY');
   const [weekdays, setWeekdays] = useState<number[]>([1, 3, 5]);
+  const [startDate, setStartDate] = useState(earliestEditableDate);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -56,6 +58,7 @@ export function CatalogueScreen({
 
   async function handleSubscribe() {
     if (!selectedProduct) return;
+    const chosenStartDate = startDate.trim() || earliestEditableDate;
     setSaving(true);
     try {
       await apiRequest('/consumer/subscriptions', {
@@ -65,11 +68,11 @@ export function CatalogueScreen({
           quantity: qty,
           frequency,
           weekdays: frequency === 'WEEKDAYS' ? weekdays : undefined,
-          startDate: earliestEditableDate,
+          startDate: chosenStartDate,
         }),
       });
       setSelectedProduct(null);
-      Alert.alert('Subscribed!', `${selectedProduct.name} scheduled starting ${earliestEditableDate}.`);
+      Alert.alert('Subscribed!', `${selectedProduct.name} scheduled starting ${chosenStartDate}.`);
       onActionCompleted();
     } catch (err) {
       Alert.alert('Error', err instanceof Error ? err.message : 'Failed to create subscription');
@@ -147,6 +150,7 @@ export function CatalogueScreen({
                   setSelectedProduct(p);
                   setQty(1);
                   setFrequency('DAILY');
+                  setStartDate(earliestEditableDate);
                 }}
               >
                 <Text style={styles.subBtnText}>Subscribe</Text>
@@ -223,11 +227,18 @@ export function CatalogueScreen({
               </View>
             )}
 
+            <Text style={styles.label}>Start Date (YYYY-MM-DD IST)</Text>
+            <TextInput
+              value={startDate}
+              onChangeText={setStartDate}
+              placeholder={earliestEditableDate}
+              style={styles.dateInput}
+            />
             <View style={styles.startInfo}>
               <Text style={styles.startInfoText}>
-                Starts on: <Text style={{ fontWeight: '800' }}>{earliestEditableDate}</Text>
+                Earliest editable: <Text style={{ fontWeight: '800' }}>{earliestEditableDate}</Text>
                 {isAfterCutoff
-                  ? ` (after ${cutoffTime} IST cutoff, starts day after tomorrow)`
+                  ? ` (after ${cutoffTime} IST cutoff, tomorrow is locked)`
                   : ''}
               </Text>
             </View>
@@ -360,7 +371,17 @@ const styles = StyleSheet.create({
     backgroundColor: '#F8FAFC',
     borderRadius: 10,
     padding: 10,
-    marginTop: 14,
+    marginTop: 8,
+  },
+  dateInput: {
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    fontSize: 14,
+    backgroundColor: '#F8FAFC',
+    color: '#0F172A',
   },
   startInfoText: { fontSize: 12, color: '#334155' },
   cancelBtn: {

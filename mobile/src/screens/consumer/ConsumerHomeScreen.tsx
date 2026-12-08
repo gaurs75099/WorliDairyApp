@@ -81,10 +81,10 @@ interface Props {
   data: HomeData;
   onRefresh: () => void;
   onNavigateTab: (tab: 'catalogue' | 'schedule' | 'wallet') => void;
-  onSkipTomorrow: (subscriptionId: string) => void;
+  onSkipDate: (subscriptionId: string, targetDate: string) => void;
 }
 
-export function ConsumerHomeScreen({ data, onRefresh, onNavigateTab, onSkipTomorrow }: Props) {
+export function ConsumerHomeScreen({ data, onRefresh, onNavigateTab, onSkipDate }: Props) {
   const activeSubs = data.subscriptions.filter((s) => s.status === 'ACTIVE');
   const firstSub = activeSubs[0];
   const isTomorrowSkipped = data.tomorrowDelivery?.status === 'SKIPPED';
@@ -180,12 +180,23 @@ export function ConsumerHomeScreen({ data, onRefresh, onNavigateTab, onSkipTomor
         )}
 
         <View style={styles.actionRow}>
-          {firstSub && !isTomorrowSkipped && !data.cutoffStatus.isAfterCutoff && (
+          {firstSub && (!isTomorrowSkipped || data.cutoffStatus.isAfterCutoff) && (
             <TouchableOpacity
               style={styles.skipBtn}
-              onPress={() => onSkipTomorrow(firstSub.id)}
+              onPress={() =>
+                onSkipDate(
+                  firstSub.id,
+                  data.cutoffStatus.isAfterCutoff
+                    ? data.cutoffStatus.dayAfterTomorrowIST
+                    : data.cutoffStatus.tomorrowIST
+                )
+              }
             >
-              <Text style={styles.skipBtnText}>Skip Tomorrow</Text>
+              <Text style={styles.skipBtnText}>
+                {data.cutoffStatus.isAfterCutoff
+                  ? `Skip Day After (${formatShortDate(data.cutoffStatus.dayAfterTomorrowIST)})`
+                  : 'Skip Tomorrow'}
+              </Text>
             </TouchableOpacity>
           )}
           <TouchableOpacity

@@ -104,12 +104,21 @@ describe('Single Source of Truth, Offline Sync & Server Lockout Integration', ()
       data: { orderCutoffTime: '23:59', riderLockoutTime: '23:59' },
     });
 
-    // 1. Before skip: tomorrow's demand has 2x Fresh Cow Milk
-    const demandBefore = await request(app)
-      .get(`/api/admin/demand?date=${tomorrowIST}`)
-      .set('Authorization', `Bearer ${adminToken}`);
+    // 1. Before skip: tomorrow's demand AND rider tomorrow route have 2x Fresh Cow Milk
+    const [demandBefore, riderBefore] = await Promise.all([
+      request(app)
+        .get(`/api/admin/demand?date=${tomorrowIST}`)
+        .set('Authorization', `Bearer ${adminToken}`),
+      request(app)
+        .get(`/api/rider/route?date=${tomorrowIST}`)
+        .set('Authorization', `Bearer ${riderToken}`),
+    ]);
     expect(demandBefore.status).toBe(200);
     expect(demandBefore.body.items[0].totalQty).toBe(2);
+    expect(riderBefore.status).toBe(200);
+    expect(riderBefore.body.isPreview).toBe(true);
+    expect(riderBefore.body.stops).toHaveLength(1);
+    expect(riderBefore.body.loadSummary[0].totalQuantity).toBe(2);
 
     // 2. Consumer skips tomorrow
     const skipRes = await request(app)
@@ -119,13 +128,21 @@ describe('Single Source of Truth, Offline Sync & Server Lockout Integration', ()
     expect(skipRes.status).toBe(200);
     expect(skipRes.body.delivery.status).toBe('SKIPPED');
 
-    // 3. Admin demand sheet for tomorrow now has 0 milk!
-    const demandAfterSkip = await request(app)
-      .get(`/api/admin/demand?date=${tomorrowIST}`)
-      .set('Authorization', `Bearer ${adminToken}`);
+    // 3. Admin demand sheet AND Rider tomorrow route now both have 0 stops / 0 milk!
+    const [demandAfterSkip, riderAfterSkip] = await Promise.all([
+      request(app)
+        .get(`/api/admin/demand?date=${tomorrowIST}`)
+        .set('Authorization', `Bearer ${adminToken}`),
+      request(app)
+        .get(`/api/rider/route?date=${tomorrowIST}`)
+        .set('Authorization', `Bearer ${riderToken}`),
+    ]);
     expect(demandAfterSkip.status).toBe(200);
     expect(demandAfterSkip.body.items).toHaveLength(0);
     expect(demandAfterSkip.body.activeStopsCount).toBe(0);
+    expect(riderAfterSkip.status).toBe(200);
+    expect(riderAfterSkip.body.stops).toHaveLength(0);
+    expect(riderAfterSkip.body.loadSummary).toHaveLength(0);
 
     // 4. Consumer adds 1 extra curd for tomorrow -> reappears on demand sheet
     const addonRes = await request(app)
@@ -141,6 +158,40 @@ describe('Single Source of Truth, Offline Sync & Server Lockout Integration', ()
     expect(demandWithAddon.body.items).toHaveLength(1);
     expect(demandWithAddon.body.items[0].productName).toBe('Farm Fresh Curd');
     expect(demandWithAddon.body.items[0].totalQty).toBe(1);
+  });
+
+  it('preserves tomorrow locked quantity when consumer changes quantity after cutoff', async () => {
+    const todayIST = getISTDateString();
+    const tomorrowIST = addDaysIST(todayIST, 1);
+    const dayAfterIST = addDaysIST(todayIST, 2);
+
+    // Ensure tomorrow starts at 2 packs, then simulate post-cutoff (cutoff 00:00)
+    await prisma.appSettings.update({
+      where: { id: 1 },
+      data: { orderCutoffTime: '23:59' },
+    });
+    await ensureDeliveriesGeneratedForDate(tomorrowIST);
+
+    await prisma.appSettings.update({
+      where: { id: 1 },
+      data: { orderCutoffTime: '00:00' },
+    });
+
+    const patchRes = await request(app)
+      .patch(`/api/consumer/subscriptions/${subId}`)
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({ quantity: 4 });
+    expect(patchRes.status).toBe(200);
+
+    const demandTomorrow = await request(app)
+      .get(`/api/admin/demand?date=${tomorrowIST}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    const demandDayAfter = await request(app)
+      .get(`/api/admin/demand?date=${dayAfterIST}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(demandTomorrow.body.items[0].totalQty).toBe(2);
+    expect(demandDayAfter.body.items[0].totalQty).toBe(4);
   });
 
   it('prevents double-charging when rider syncs the same offline delivery action twice', async () => {

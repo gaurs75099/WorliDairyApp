@@ -42,23 +42,26 @@ export function ConsumerShell({ user, onLogout }: Props) {
     loadHome();
   }, [loadHome]);
 
-  async function handleSkipTomorrow(subscriptionId: string) {
+  async function handleSkipDate(subscriptionId: string, targetDate: string) {
     if (!homeData) return;
+    const isDayAfter = homeData.cutoffStatus.isAfterCutoff;
     try {
       await apiRequest(`/consumer/subscriptions/${subscriptionId}/skip`, {
         method: 'POST',
         body: JSON.stringify({
-          deliveryDate: homeData.cutoffStatus.tomorrowIST,
+          deliveryDate: targetDate,
           action: 'SKIP',
         }),
       });
       Alert.alert(
-        'Tomorrow Skipped',
-        'Your stop has been removed from tomorrow’s rider route and dairy demand sheet.'
+        isDayAfter ? 'Skipped (After Cutoff Rule)' : 'Tomorrow Skipped',
+        isDayAfter
+          ? `Nightly cutoff (${homeData.cutoffStatus.cutoffTime} IST) has passed, so tomorrow is locked. Skipped ${targetDate} (day after tomorrow) instead.`
+          : 'Your stop has been removed from tomorrow’s rider route and dairy demand sheet.'
       );
       await loadHome();
     } catch (err) {
-      Alert.alert('Cutoff Notice', err instanceof Error ? err.message : 'Cannot skip tomorrow');
+      Alert.alert('Cutoff Notice', err instanceof Error ? err.message : 'Cannot skip delivery');
     }
   }
 
@@ -93,7 +96,7 @@ export function ConsumerShell({ user, onLogout }: Props) {
                 data={homeData}
                 onRefresh={loadHome}
                 onNavigateTab={setTab}
-                onSkipTomorrow={handleSkipTomorrow}
+                onSkipDate={handleSkipDate}
               />
             )}
             {tab === 'catalogue' && (

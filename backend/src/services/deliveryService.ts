@@ -228,13 +228,17 @@ export async function markDeliveryAction(input: DeliveryActionInput) {
   try {
     const result = await prisma.$transaction(async (tx) => {
       if (delivery.totalAmountPaise > 0) {
+        const savingNote =
+          delivery.discountPaise > 0
+            ? ` (Offer saved ₹${(delivery.discountPaise / 100).toFixed(2)})`
+            : '';
         await debitWalletTx(tx, {
           userId: delivery.customerId,
           amountPaise: delivery.totalAmountPaise,
           type: 'DEBIT',
           description: `Morning delivery (${delivery.deliveryDate}): ${delivery.items
             .map((i) => `${i.quantity}x ${i.productName}`)
-            .join(', ')}`,
+            .join(', ')}${savingNote}`,
           referenceType: 'DELIVERY',
           referenceId: delivery.id,
           idempotencyKey: `delivery-charge:${delivery.id}`,

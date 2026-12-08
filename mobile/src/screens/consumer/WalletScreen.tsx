@@ -104,6 +104,51 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
       amountPaise >= o.minAmountPaise
   );
 
+  async function openWebRazorpayCheckout(order: CheckoutOrder) {
+    const win = window as unknown as {
+      Razorpay?: new (opts: Record<string, unknown>) => { open: () => void };
+    };
+
+    const launch = () => {
+      if (!win.Razorpay) {
+        setCheckoutOrder(order);
+        return;
+      }
+      const rzp = new win.Razorpay({
+        key: order.keyId,
+        amount: order.amountPaise,
+        currency: 'INR',
+        name: 'Worli Dairy',
+        description: 'Prepaid Wallet Recharge',
+        order_id: order.orderId,
+        prefill: { name: userName, contact: userPhone },
+        handler: (response: {
+          razorpay_order_id: string;
+          razorpay_payment_id: string;
+          razorpay_signature: string;
+        }) => {
+          verifyPayment(
+            response.razorpay_order_id,
+            response.razorpay_payment_id,
+            response.razorpay_signature
+          );
+        },
+      });
+      rzp.open();
+    };
+
+    if (win.Razorpay) {
+      launch();
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.onload = launch;
+    script.onerror = () => setCheckoutOrder(order);
+    document.body.appendChild(script);
+  }
+
   async function startRecharge() {
     if (amountPaise < 100) {
       Alert.alert('Minimum Recharge', 'Please enter at least ₹1.');
@@ -118,7 +163,11 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
           offerCode: previewOffer?.code,
         }),
       });
-      setCheckoutOrder(order);
+      if (Platform.OS === 'web' && !order.mockMode) {
+        await openWebRazorpayCheckout(order);
+      } else {
+        setCheckoutOrder(order);
+      }
     } catch (err) {
       Alert.alert('Error', err instanceof Error ? err.message : 'Unable to start Razorpay');
     } finally {

@@ -226,6 +226,32 @@ consumerRouter.patch('/consumer/subscriptions/:id', authenticate, requireRole('C
     }
   }
 
+  // Preserve tomorrow's locked quantity if quantity is updated after the nightly cutoff
+  if (
+    cutoffStatus.isAfterCutoff &&
+    parsed.data.quantity !== undefined &&
+    parsed.data.quantity !== existing.quantity
+  ) {
+    const existingTomorrowOverride = await prisma.subscriptionOverride.findUnique({
+      where: {
+        subscriptionId_deliveryDate: {
+          subscriptionId: existing.id,
+          deliveryDate: cutoffStatus.tomorrowIST,
+        },
+      },
+    });
+    if (!existingTomorrowOverride) {
+      await prisma.subscriptionOverride.create({
+        data: {
+          subscriptionId: existing.id,
+          deliveryDate: cutoffStatus.tomorrowIST,
+          action: 'QUANTITY_CHANGE',
+          quantity: existing.quantity,
+        },
+      });
+    }
+  }
+
   const updated = await prisma.subscription.update({
     where: { id: existing.id },
     data: {

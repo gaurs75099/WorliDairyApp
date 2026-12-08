@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   Alert,
   Linking,
@@ -50,7 +51,10 @@ interface Stop {
 }
 
 interface RouteResponse {
+  todayIST: string;
+  tomorrowIST: string;
   dateIST: string;
+  isPreview?: boolean;
   currentTimeIST: string;
   lockoutTime: string;
   isLockedOut: boolean;
@@ -69,6 +73,8 @@ interface RouteResponse {
   stops: Stop[];
 }
 
+const CACHED_ROUTE_KEY = '@worli_rider_cached_route';
+
 interface Props {
   user: AuthUser;
   onLogout: () => void;
@@ -82,10 +88,12 @@ const NOT_DELIVERED_REASONS = [
 
 export function RiderShell({ user, onLogout }: Props) {
   const [tab, setTab] = useState<'route' | 'load'>('route');
+  const [dayMode, setDayMode] = useState<'today' | 'tomorrow'>('today');
   const [routeData, setRouteData] = useState<RouteResponse | null>(null);
   const [offlineMode, setOfflineMode] = useState(false);
   const [queue, setQueue] = useState<QueuedRiderAction[]>([]);
   const [syncing, setSyncing] = useState(false);
+  const prevOfflineRef = useRef(false);
 
   // Delivery proof modal
   const [deliverStop, setDeliverStop] = useState<Stop | null>(null);
@@ -99,24 +107,53 @@ export function RiderShell({ user, onLogout }: Props) {
   const loadRoute = useCallback(async () => {
     const q = await getOfflineQueue();
     setQueue(q);
-    if (offlineMode) return;
-    try {
-      const res = await apiRequest<RouteResponse>('/rider/route');
-      setRouteData(res);
-    } catch (err) {
-      Alert.alert('Network Notice', err instanceof Error ? err.message : 'Unable to reach server');
+    if (offlineMode) {
+      if (!routeData) {
+        const cached = await AsyncStorage.getItem(CACHED_ROUTE_KEY);
+        if (cached) setRouteData(JSON.parse(cached));
+      }
+      return;
     }
-  }, [offlineMode]);
+    try {
+      const dateQuery =
+        dayMode === 'tomorrow' && routeData?.tomorrowIST
+          ? `?date=${encodeURIComponent(routeData.tomorrowIST)}`
+          : dayMode === 'tomorrow'
+          ? (() => {
+              const nowIst = new Date(Date.now() + 5.5 * 3600 * 1000 + 86400 * 1000);
+              return `?date=${nowIst.toISOString().slice(0, 10)}`;
+            })()
+          : '';
+      const res = await apiRequest<RouteResponse>(`/rider/route${dateQuery}`);
+      setRouteData(res);
+      if (dayMode === 'today') {
+        await AsyncStorage.setItem(CACHED_ROUTE_KEY, JSON.stringify(res));
+      }
+    } catch (err) {
+      const cached = await AsyncStorage.getItem(CACHED_ROUTE_KEY);
+      if (cached) {
+        setRouteData(JSON.parse(cached));
+      }
+      Alert.alert(
+        'Offline Route Loaded',
+        err instanceof Error ? `${err.message} (showing cached route)` : 'Unable to reach server'
+      );
+    }
+  }, [offlineMode, dayMode]);
 
   useEffect(() => {
     loadRoute();
   }, [loadRoute]);
 
-  async function handleSyncQueue() {
+  const handleSyncQueue = useCallback(async (silent = false) => {
     if (offlineMode) {
-      Alert.alert('Offline Mode Active', 'Turn off Simulated Offline Mode to sync with the server.');
+      if (!silent) {
+        Alert.alert('Offline Mode Active', 'Turn off Simulated Offline Mode to sync with the server.');
+      }
       return;
     }
+    const currentQueue = await getOfflineQueue();
+    if (currentQueue.length === 0) return;
     setSyncing(true);
     try {
       const res = await flushOfflineQueue();
@@ -129,11 +166,32 @@ export function RiderShell({ user, onLogout }: Props) {
       );
       await loadRoute();
     } catch (err) {
-      Alert.alert('Sync Failed', err instanceof Error ? err.message : 'Network error');
+      if (!silent) {
+        Alert.alert('Sync Failed', err instanceof Error ? err.message : 'Network error');
+      }
     } finally {
       setSyncing(false);
     }
-  }
+  }, [offlineMode, loadRoute]);
+
+  // Auto-sync queued actions when returning from offline mode or when browser reconnects
+  useEffect(() => {
+    if (prevOfflineRef.current && !offlineMode) {
+      handleSyncQueue(true);
+    }
+    prevOfflineRef.current = offlineMode;
+  }, [offlineMode, handleSyncQueue]);
+
+  useEffect(() => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const onOnline = () => {
+        if (!offlineMode) handleSyncQueue(true);
+      };
+      window.addEventListener('online', onOnline);
+      return () => window.removeEventListener('online', onOnline);
+    }
+    return undefined;
+  }, [offlineMode, handleSyncQueue]);
 
   async function submitAction(payload: QueuedRiderAction) {
     if (offlineMode) {
@@ -270,7 +328,7 @@ export function RiderShell({ user, onLogout }: Props) {
         {queue.length > 0 && (
           <TouchableOpacity
             style={styles.syncBtn}
-            onPress={handleSyncQueue}
+            onPress={() => handleSyncQueue(false)}
             disabled={syncing}
           >
             <Text style={styles.syncBtnText}>
@@ -279,6 +337,36 @@ export function RiderShell({ user, onLogout }: Props) {
           </TouchableOpacity>
         )}
       </View>
+
+      {/* Today / Tomorrow Preview Switcher (Single Source of Truth Demo) */}
+      <View style={styles.daySwitchRow}>
+        <TouchableOpacity
+          style={[styles.daySwitchBtn, dayMode === 'today' && styles.daySwitchActive]}
+          onPress={() => setDayMode('today')}
+        >
+          <Text style={[styles.daySwitchText, dayMode === 'today' && styles.daySwitchTextActive]}>
+            Today&apos;s Shift
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.daySwitchBtn, dayMode === 'tomorrow' && styles.daySwitchActive]}
+          onPress={() => setDayMode('tomorrow')}
+        >
+          <Text
+            style={[styles.daySwitchText, dayMode === 'tomorrow' && styles.daySwitchTextActive]}
+          >
+            Tomorrow Preview
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {routeData?.isPreview && (
+        <View style={styles.previewBanner}>
+          <Text style={styles.previewBannerText}>
+            📅 TOMORROW ROUTE PREVIEW ({routeData.dateIST}) — Live sync with consumer skips &amp; add-ons
+          </Text>
+        </View>
+      )}
 
       {/* Route / Load Tabs */}
       <View style={styles.tabRow}>
@@ -319,7 +407,7 @@ export function RiderShell({ user, onLogout }: Props) {
           {routeData?.stops.map((stop, idx) => {
             const queued = queuedByDeliveryId.get(stop.id);
             const effectiveStatus = queued ? `QUEUED (${queued.action})` : stop.status;
-            const isOpen = stop.status === 'PENDING' && !queued;
+            const isOpen = stop.status === 'PENDING' && !queued && !routeData.isPreview;
 
             return (
               <View key={stop.id} style={styles.darkCard}>
@@ -565,6 +653,26 @@ const styles = StyleSheet.create({
   offlineLabel: { color: '#E2E8F0', fontSize: 12, fontWeight: '700' },
   syncBtn: { backgroundColor: '#F59E0B', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 },
   syncBtnText: { color: '#0F172A', fontSize: 12, fontWeight: '900' },
+  daySwitchRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingTop: 10,
+  },
+  daySwitchBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: '#1E293B',
+    borderWidth: 1,
+    borderColor: '#334155',
+    alignItems: 'center',
+  },
+  daySwitchActive: { backgroundColor: '#0284C7', borderColor: '#38BDF8' },
+  daySwitchText: { color: '#94A3B8', fontSize: 12, fontWeight: '800' },
+  daySwitchTextActive: { color: '#FFFFFF' },
+  previewBanner: { backgroundColor: '#075985', paddingHorizontal: 14, paddingVertical: 8, marginTop: 8 },
+  previewBannerText: { color: '#E0F2FE', fontSize: 11, fontWeight: '800' },
   tabRow: { flexDirection: 'row', padding: 12, gap: 10 },
   tabBtn: {
     flex: 1,
