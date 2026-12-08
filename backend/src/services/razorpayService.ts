@@ -1,0 +1,214 @@
+import crypto from 'crypto';
+import Razorpay from 'razorpay';
+import { prisma } from '../lib/prisma';
+import { calculateRechargeOffer, recordOfferRedemptionTx } from './offerService';
+import { creditWalletTx } from './walletService';
+
+export class RazorpayVerificationError extends Error {
+  public readonly statusCode = 400;
+  constructor(message: string) {
+    super(message);
+    this.name = 'RazorpayVerificationError';
+  }
+}
+
+function getRazorpayConfig() {
+  const keyId = (process.env.RAZORPAY_KEY_ID ?? '').trim();
+  const keySecret = (process.env.RAZORPAY_KEY_SECRET ?? '').trim();
+  const webhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET ?? '').trim();
+  const isConfigured = keyId.length > 0 && keySecret.length > 0;
+  return { keyId, keySecret, webhookSecret, isConfigured };
+}
+
+export async function createRazorpayRechargeOrder(input: {
+  userId: string;
+  amountPaise: number;
+  offerCode?: string;
+}) {
+  if (!Number.isInteger(input.amountPaise) || input.amountPaise < 100) {
+    throw new RazorpayVerificationError('Minimum recharge amount is ₹1 (100 paise)');
+  }
+
+  const offer = await calculateRechargeOffer(input.userId, input.amountPaise, input.offerCode);
+  const bonusPaise = offer?.bonusPaise ?? 0;
+
+  const { keyId, keySecret, isConfigured } = getRazorpayConfig();
+  let razorpayOrderId: string;
+  let mockMode = false;
+
+  if (isConfigured) {
+    const client = new Razorpay({ key_id: keyId, key_secret: keySecret });
+    const receipt = `wd_${Date.now()}_${input.userId.slice(-6)}`;
+    const rpOrder = await client.orders.create({
+      amount: input.amountPaise,
+      currency: 'INR',
+      receipt,
+      notes: {
+        userId: input.userId,
+        offerCode: offer?.code ?? '',
+      },
+    });
+    razorpayOrderId = rpOrder.id;
+  } else {
+    mockMode = true;
+    razorpayOrderId = `order_mock_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  }
+
+  const orderRecord = await prisma.razorpayOrder.create({
+    data: {
+      userId: input.userId,
+      razorpayOrderId,
+      amountPaise: input.amountPaise,
+      offerId: offer?.offerId ?? null,
+      bonusPaise,
+      status: 'CREATED',
+    },
+  });
+
+  return {
+    orderId: orderRecord.razorpayOrderId,
+    amountPaise: orderRecord.amountPaise,
+    currency: 'INR',
+    keyId: isConfigured ? keyId : 'rzp_test_mock_key',
+    mockMode,
+    appliedOffer: offer,
+    bonusPaise,
+    totalWalletCreditPaise: orderRecord.amountPaise + bonusPaise,
+  };
+}
+
+export function computeRazorpaySignature(
+  razorpayOrderId: string,
+  razorpayPaymentId: string,
+  secret: string
+): string {
+  return crypto
+    .createHmac('sha256', secret)
+    .update(`${razorpayOrderId}|${razorpayPaymentId}`)
+    .digest('hex');
+}
+
+function safeHexEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Verifies Razorpay signature on the server (never trusts client amounts) and credits wallet + offer bonus
+ * atomically with idempotency protection so repeated callbacks or webhooks never double-credit.
+ */
+export async function verifyAndCreditRazorpayPayment(input: {
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  razorpaySignature: string;
+  overrideSecretForTest?: string;
+}) {
+  const order = await prisma.razorpayOrder.findUnique({
+    where: { razorpayOrderId: input.razorpayOrderId },
+  });
+  if (!order) {
+    throw new RazorpayVerificationError('Razorpay order not found');
+  }
+
+  const { keySecret, isConfigured } = getRazorpayConfig();
+  const secretToUse =
+    input.overrideSecretForTest ??
+    (isConfigured ? keySecret : 'mock_razorpay_test_secret');
+
+  const expectedSignature = computeRazorpaySignature(
+    input.razorpayOrderId,
+    input.razorpayPaymentId,
+    secretToUse
+  );
+
+  const allowMockPass =
+    !isConfigured &&
+    !input.overrideSecretForTest &&
+    order.razorpayOrderId.startsWith('order_mock_') &&
+    input.razorpaySignature === 'mock_valid_signature';
+
+  if (!allowMockPass && !safeHexEqual(expectedSignature, input.razorpaySignature)) {
+    throw new RazorpayVerificationError('Invalid Razorpay payment signature');
+  }
+
+  return settleRazorpayOrderIdempotently(order.razorpayOrderId, input.razorpayPaymentId);
+}
+
+export async function settleRazorpayOrderIdempotently(
+  razorpayOrderId: string,
+  razorpayPaymentId: string
+) {
+  return prisma.$transaction(async (tx) => {
+    const order = await tx.razorpayOrder.findUniqueOrThrow({
+      where: { razorpayOrderId },
+    });
+
+    if (order.status === 'PAID') {
+      const user = await tx.user.findUniqueOrThrow({ where: { id: order.userId } });
+      return {
+        alreadyProcessed: true,
+        order,
+        walletBalancePaise: user.walletBalancePaise,
+      };
+    }
+
+    const creditRes = await creditWalletTx(tx, {
+      userId: order.userId,
+      amountPaise: order.amountPaise,
+      type: 'CREDIT',
+      description: `Wallet recharge via Razorpay (${razorpayPaymentId})`,
+      referenceType: 'RAZORPAY_ORDER',
+      referenceId: order.razorpayOrderId,
+      idempotencyKey: `razorpay-credit:${razorpayPaymentId}`,
+    });
+
+    let latestBalance = creditRes.user.walletBalancePaise;
+
+    if (order.bonusPaise > 0 && order.offerId) {
+      const offer = await tx.offer.findUnique({ where: { id: order.offerId } });
+      const bonusRes = await creditWalletTx(tx, {
+        userId: order.userId,
+        amountPaise: order.bonusPaise,
+        type: 'OFFER_BONUS',
+        description: `Offer bonus: ${offer?.title ?? 'Recharge Offer'} (${offer?.code ?? ''})`,
+        referenceType: 'OFFER',
+        referenceId: order.offerId,
+        idempotencyKey: `offer-bonus:${order.offerId}:${razorpayPaymentId}`,
+      });
+      latestBalance = bonusRes.user.walletBalancePaise;
+
+      await recordOfferRedemptionTx(tx, {
+        offerId: order.offerId,
+        userId: order.userId,
+        discountPaise: order.bonusPaise,
+        referenceId: order.razorpayOrderId,
+        idempotencyKey: `offer-redemption:recharge:${order.razorpayOrderId}`,
+      });
+    }
+
+    const updatedOrder = await tx.razorpayOrder.update({
+      where: { id: order.id },
+      data: {
+        status: 'PAID',
+        razorpayPaymentId,
+        verifiedAt: new Date(),
+      },
+    });
+
+    return {
+      alreadyProcessed: false,
+      order: updatedOrder,
+      walletBalancePaise: latestBalance,
+    };
+  });
+}
+
+export function verifyWebhookSignature(rawBody: string, signatureHeader: string): boolean {
+  const { webhookSecret, keySecret } = getRazorpayConfig();
+  const secret = webhookSecret || keySecret;
+  if (!secret || !signatureHeader) return false;
+  const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+  return safeHexEqual(expected, signatureHeader);
+}
