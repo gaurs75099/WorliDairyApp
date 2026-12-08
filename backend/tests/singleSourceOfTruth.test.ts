@@ -1,0 +1,266 @@
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import request from 'supertest';
+import { createApp } from '../src/app';
+import { prisma } from '../src/lib/prisma';
+import { signToken } from '../src/middleware/auth';
+import { addDaysIST, getISTDateString } from '../src/utils/istTime';
+import { ensureDeliveriesGeneratedForDate } from '../src/services/scheduleService';
+import { LockoutError, markDeliveryAction } from '../src/services/deliveryService';
+import { resetTestDb } from './testHelpers';
+
+describe('Single Source of Truth, Offline Sync & Server Lockout Integration', () => {
+  const app = createApp();
+  let consumerToken = '';
+  let riderToken = '';
+  let adminToken = '';
+  let consumerId = '';
+  let riderId = '';
+  let milkId = '';
+  let curdId = '';
+  let subId = '';
+
+  beforeAll(async () => {
+    await prisma.$connect();
+  });
+
+  beforeEach(async () => {
+    await resetTestDb();
+
+    const admin = await prisma.user.create({
+      data: {
+        phone: '9876543299',
+        email: 'admin@worlidairy.in',
+        name: 'Admin',
+        role: 'ADMIN',
+      },
+    });
+    const rider = await prisma.user.create({
+      data: {
+        phone: '9876543220',
+        name: 'Rider 1',
+        role: 'RIDER',
+      },
+    });
+    const consumer = await prisma.user.create({
+      data: {
+        phone: '9876543210',
+        name: 'Ananya',
+        role: 'CONSUMER',
+        address: 'Indiranagar, Bengaluru',
+        walletBalancePaise: 50000, // ₹500
+        assignedRiderId: rider.id,
+        routeOrder: 1,
+      },
+    });
+
+    const milk = await prisma.product.create({
+      data: {
+        name: 'Fresh Cow Milk',
+        unit: '500 ml',
+        pricePaise: 6000,
+        category: 'MILK',
+        usesGlassBottle: true,
+      },
+    });
+    const curd = await prisma.product.create({
+      data: {
+        name: 'Farm Fresh Curd',
+        unit: '400 g',
+        pricePaise: 5500,
+        category: 'CURD',
+      },
+    });
+
+    const todayIST = getISTDateString();
+    const sub = await prisma.subscription.create({
+      data: {
+        userId: consumer.id,
+        productId: milk.id,
+        quantity: 2,
+        frequency: 'DAILY',
+        startDate: addDaysIST(todayIST, -5),
+        status: 'ACTIVE',
+      },
+    });
+
+    consumerId = consumer.id;
+    riderId = rider.id;
+    milkId = milk.id;
+    curdId = curd.id;
+    subId = sub.id;
+
+    consumerToken = signToken({ userId: consumer.id, role: 'CONSUMER', phone: consumer.phone });
+    riderToken = signToken({ userId: rider.id, role: 'RIDER', phone: rider.phone });
+    adminToken = signToken({ userId: admin.id, role: 'ADMIN', phone: admin.phone });
+  });
+
+  it('propagates consumer skip & add-on to admin demand sheet and rider route (single source of truth)', async () => {
+    const todayIST = getISTDateString();
+    const tomorrowIST = addDaysIST(todayIST, 1);
+
+    // Ensure cutoff is late enough (23:59) so this test is deterministic at any hour of the day
+    await prisma.appSettings.update({
+      where: { id: 1 },
+      data: { orderCutoffTime: '23:59', riderLockoutTime: '23:59' },
+    });
+
+    // 1. Before skip: tomorrow's demand has 2x Fresh Cow Milk
+    const demandBefore = await request(app)
+      .get(`/api/admin/demand?date=${tomorrowIST}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(demandBefore.status).toBe(200);
+    expect(demandBefore.body.items[0].totalQty).toBe(2);
+
+    // 2. Consumer skips tomorrow
+    const skipRes = await request(app)
+      .post(`/api/consumer/subscriptions/${subId}/skip`)
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({ deliveryDate: tomorrowIST, action: 'SKIP' });
+    expect(skipRes.status).toBe(200);
+    expect(skipRes.body.delivery.status).toBe('SKIPPED');
+
+    // 3. Admin demand sheet for tomorrow now has 0 milk!
+    const demandAfterSkip = await request(app)
+      .get(`/api/admin/demand?date=${tomorrowIST}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(demandAfterSkip.status).toBe(200);
+    expect(demandAfterSkip.body.items).toHaveLength(0);
+    expect(demandAfterSkip.body.activeStopsCount).toBe(0);
+
+    // 4. Consumer adds 1 extra curd for tomorrow -> reappears on demand sheet
+    const addonRes = await request(app)
+      .post('/api/consumer/addons')
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({ productId: curdId, quantity: 1, deliveryDate: tomorrowIST });
+    expect(addonRes.status).toBe(201);
+
+    const demandWithAddon = await request(app)
+      .get(`/api/admin/demand?date=${tomorrowIST}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(demandWithAddon.status).toBe(200);
+    expect(demandWithAddon.body.items).toHaveLength(1);
+    expect(demandWithAddon.body.items[0].productName).toBe('Farm Fresh Curd');
+    expect(demandWithAddon.body.items[0].totalQty).toBe(1);
+  });
+
+  it('prevents double-charging when rider syncs the same offline delivery action twice', async () => {
+    const todayIST = getISTDateString();
+    await prisma.appSettings.update({
+      where: { id: 1 },
+      data: { orderCutoffTime: '23:59', riderLockoutTime: '23:59' },
+    });
+
+    await ensureDeliveriesGeneratedForDate(todayIST);
+    const routeRes = await request(app)
+      .get('/api/rider/route')
+      .set('Authorization', `Bearer ${riderToken}`);
+    expect(routeRes.status).toBe(200);
+    expect(routeRes.body.stops).toHaveLength(1);
+    const deliveryId = routeRes.body.stops[0].id;
+
+    // Sync offline action twice (same key + second attempt with different key)
+    const syncPayload = {
+      actions: [
+        {
+          deliveryId,
+          action: 'DELIVERED',
+          proofLat: 12.9716,
+          proofLng: 77.6412,
+          idempotencyKey: 'offline-sync-key-101',
+          clientTimestamp: new Date().toISOString(),
+        },
+      ],
+    };
+
+    const sync1 = await request(app)
+      .post('/api/rider/sync')
+      .set('Authorization', `Bearer ${riderToken}`)
+      .send(syncPayload);
+    expect(sync1.status).toBe(200);
+    expect(sync1.body.results[0].status).toBe('ACCEPTED');
+
+    const sync2 = await request(app)
+      .post('/api/rider/sync')
+      .set('Authorization', `Bearer ${riderToken}`)
+      .send(syncPayload);
+    expect(sync2.status).toBe(200);
+    expect(sync2.body.results[0].duplicate).toBe(true);
+
+    // Even a new idempotency key on the already-delivered stop must not charge again
+    const sync3 = await request(app)
+      .post('/api/rider/sync')
+      .set('Authorization', `Bearer ${riderToken}`)
+      .send({
+        actions: [
+          {
+            ...syncPayload.actions[0],
+            idempotencyKey: 'offline-sync-key-102',
+          },
+        ],
+      });
+    expect(sync3.status).toBe(200);
+    expect(sync3.body.results[0].duplicate).toBe(true);
+
+    // Customer started with ₹500 (50000), 2x ₹60 = ₹120 (12000) deducted ONLY ONCE -> ₹380 (38000)
+    const updatedCustomer = await prisma.user.findUniqueOrThrow({ where: { id: consumerId } });
+    expect(updatedCustomer.walletBalancePaise).toBe(38000);
+  });
+
+  it('rejects offline delivery synced after 7:00 AM IST lockout even if clientTimestamp says 6:55 AM', async () => {
+    const dateIST = '2026-12-08';
+    const beforeLockoutNow = new Date('2026-12-08T01:25:00.000Z'); // 06:55 IST
+    const afterLockoutNow = new Date('2026-12-08T01:50:00.000Z'); // 07:20 IST
+
+    await prisma.appSettings.update({
+      where: { id: 1 },
+      data: { orderCutoffTime: '20:00', riderLockoutTime: '07:00' },
+    });
+
+    // Materialize delivery for 2026-12-08
+    const delivery = await prisma.delivery.create({
+      data: {
+        deliveryDate: dateIST,
+        customerId: consumerId,
+        riderId,
+        routeOrder: 1,
+        status: 'PENDING',
+        totalAmountPaise: 12000,
+      },
+    });
+    await prisma.deliveryItem.create({
+      data: {
+        deliveryId: delivery.id,
+        productId: milkId,
+        productName: 'Fresh Cow Milk',
+        productUnit: '500 ml',
+        quantity: 2,
+        unitPricePaise: 6000,
+        lineTotalPaise: 12000,
+        sourceType: 'SUBSCRIPTION',
+      },
+    });
+
+    // Attempt sync at 07:20 IST with spoofed/offline clientTimestamp 06:55 IST -> rejected on server
+    await expect(
+      markDeliveryAction({
+        deliveryId: delivery.id,
+        riderId,
+        action: 'DELIVERED',
+        proofLat: 12.9716,
+        proofLng: 77.6412,
+        idempotencyKey: 'late-offline-sync-1',
+        clientTimestamp: beforeLockoutNow.toISOString(),
+        now: afterLockoutNow,
+      })
+    ).rejects.toThrowError(LockoutError);
+
+    // Stop must become NOT_DELIVERED with "missed delivery window" and customer NOT charged
+    const updatedDelivery = await prisma.delivery.findUniqueOrThrow({ where: { id: delivery.id } });
+    expect(updatedDelivery.status).toBe('NOT_DELIVERED');
+    expect(updatedDelivery.notDeliveredReason).toBe('missed delivery window');
+    expect(updatedDelivery.charged).toBe(false);
+
+    const customer = await prisma.user.findUniqueOrThrow({ where: { id: consumerId } });
+    expect(customer.walletBalancePaise).toBe(50000);
+  });
+});
