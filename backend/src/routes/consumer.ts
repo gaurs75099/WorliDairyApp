@@ -699,7 +699,7 @@ consumerRouter.post(
   '/wallet/razorpay/create-order',
   authenticate,
   requireRole('CONSUMER'),
-  async (req, res) => {
+  async (req, res, next) => {
     const parsed = z
       .object({
         amountPaise: z.number().int().min(100).max(5000000),
@@ -724,7 +724,7 @@ consumerRouter.post(
         res.status(400).json({ error: err.message });
         return;
       }
-      throw err;
+      next(err);
     }
   }
 );
@@ -733,7 +733,7 @@ consumerRouter.post(
   '/wallet/razorpay/verify',
   authenticate,
   requireRole('CONSUMER'),
-  async (req, res) => {
+  async (req, res, next) => {
     const parsed = z
       .object({
         razorpayOrderId: z.string().min(1),
@@ -755,7 +755,7 @@ consumerRouter.post(
         res.status(400).json({ error: err.message });
         return;
       }
-      throw err;
+      next(err);
     }
   }
 );

@@ -37,18 +37,28 @@ export async function createRazorpayRechargeOrder(input: {
   let mockMode = false;
 
   if (isConfigured) {
-    const client = new Razorpay({ key_id: keyId, key_secret: keySecret });
-    const receipt = `wd_${Date.now()}_${input.userId.slice(-6)}`;
-    const rpOrder = await client.orders.create({
-      amount: input.amountPaise,
-      currency: 'INR',
-      receipt,
-      notes: {
-        userId: input.userId,
-        offerCode: offer?.code ?? '',
-      },
-    });
-    razorpayOrderId = rpOrder.id;
+    try {
+      const client = new Razorpay({ key_id: keyId, key_secret: keySecret });
+      const receipt = `wd_${Date.now()}_${input.userId.slice(-6)}`;
+      const rpOrder = await client.orders.create({
+        amount: input.amountPaise,
+        currency: 'INR',
+        receipt,
+        notes: {
+          userId: input.userId,
+          offerCode: offer?.code ?? '',
+        },
+      });
+      razorpayOrderId = rpOrder.id;
+    } catch (err: unknown) {
+      const rpErr = err as { statusCode?: number; error?: { code?: string; description?: string }; message?: string };
+      const detail =
+        rpErr?.error?.description ||
+        rpErr?.message ||
+        JSON.stringify(err);
+      console.error('[Razorpay orders.create error]', err);
+      throw new RazorpayVerificationError(`Razorpay error: ${detail}`);
+    }
   } else {
     mockMode = true;
     razorpayOrderId = `order_mock_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
