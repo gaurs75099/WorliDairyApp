@@ -86,7 +86,10 @@ consumerRouter.get('/consumer/home', authenticate, requireRole('CONSUMER'), asyn
       getGamificationSummary(userId),
       prisma.subscription.findMany({
         where: { userId, status: { not: 'CANCELLED' } },
-        include: { product: true },
+        include: {
+          product: true,
+          overrides: { where: { deliveryDate: cutoffStatus.earliestEditableDate } },
+        },
         orderBy: { createdAt: 'desc' },
       }),
       prisma.delivery.findUnique({
@@ -170,6 +173,21 @@ consumerRouter.post('/consumer/subscriptions', authenticate, requireRole('CONSUM
   const stockError = validateProductStock(product, parsed.data.quantity);
   if (stockError) {
     res.status(400).json({ error: stockError, stockQty: product.stockQty, maxOrderQty: product.maxOrderQty });
+    return;
+  }
+
+  const existingSub = await prisma.subscription.findFirst({
+    where: {
+      userId: req.authUser!.id,
+      productId: parsed.data.productId,
+      status: { not: 'CANCELLED' },
+    },
+  });
+  if (existingSub) {
+    res.status(409).json({
+      error: `You already have an active subscription for ${product.name} (${existingSub.quantity}× ${existingSub.frequency.toLowerCase().replace('_', ' ')}). Update quantity or manage it from Schedule instead.`,
+      existingSubscriptionId: existingSub.id,
+    });
     return;
   }
 
@@ -320,12 +338,20 @@ consumerRouter.patch('/consumer/subscriptions/:id', authenticate, requireRole('C
   }
   await syncCustomerDeliveryForDate(req.authUser!.id, cutoffStatus.dayAfterTomorrowIST);
 
+  const effectiveDate = cutoffStatus.isAfterCutoff
+    ? cutoffStatus.dayAfterTomorrowIST
+    : cutoffStatus.tomorrowIST;
+  const notice =
+    parsed.data.status === 'CANCELLED'
+      ? `Subscription cancelled. Removed from upcoming deliveries starting ${effectiveDate}.`
+      : cutoffStatus.isAfterCutoff
+      ? `Changed after ${settings.orderCutoffTime} IST cutoff: applies from ${cutoffStatus.dayAfterTomorrowIST}.`
+      : `Updated successfully: applies from ${cutoffStatus.tomorrowIST}.`;
+
   res.json({
     subscription: updated,
     cutoffStatus,
-    notice: cutoffStatus.isAfterCutoff
-      ? `Changed after ${settings.orderCutoffTime} IST cutoff: applies from ${cutoffStatus.dayAfterTomorrowIST}.`
-      : `Updated successfully: applies from ${cutoffStatus.tomorrowIST}.`,
+    notice,
   });
 });
 

@@ -76,6 +76,7 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
   const [compDesc, setCompDesc] = useState('');
   const [compError, setCompError] = useState<string | null>(null);
   const [compPhoto, setCompPhoto] = useState<string | null>(null);
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   async function loadExtras() {
@@ -97,27 +98,44 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
     setRefreshing(false);
   }
 
-  async function handleSkipTomorrow(subId: string, action: 'SKIP' | 'UNSKIP') {
+  async function handleSkipEditableDate(subId: string, action: 'SKIP' | 'UNSKIP') {
+    const editableDate = homeData.cutoffStatus.earliestEditableDate;
     try {
       await withLoading('Updating schedule...', async () => {
         const res = await apiRequest<{ message?: string }>(`/consumer/subscriptions/${subId}/skip`, {
           method: 'POST',
           body: JSON.stringify({
-            deliveryDate: homeData.cutoffStatus.tomorrowIST,
+            deliveryDate: editableDate,
             action,
           }),
         });
         showToast(
           res.message ||
             (action === 'SKIP'
-              ? `Skipped delivery for ${homeData.cutoffStatus.tomorrowIST}.`
-              : `Resumed delivery for ${homeData.cutoffStatus.tomorrowIST}.`),
+              ? `Skipped delivery for ${editableDate}.`
+              : `Resumed delivery for ${editableDate}.`),
           'success'
         );
         onRefresh();
       });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to update', 'error');
+    }
+  }
+
+  async function handleCancelSubscription(sub: HomeData['subscriptions'][number]) {
+    try {
+      await withLoading(`Cancelling ${sub.product.name}...`, async () => {
+        const res = await apiRequest<{ notice?: string }>(`/consumer/subscriptions/${sub.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'CANCELLED' }),
+        });
+        setConfirmCancelId(null);
+        showToast(res.notice || `Cancelled ${sub.product.name} subscription.`, 'success');
+        onRefresh();
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to cancel subscription', 'error');
     }
   }
 
@@ -316,6 +334,13 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
           const maxAllowed = Math.max(0, Math.min(stockQty, maxOrderQty));
           const isOOS = stockQty <= 0;
           const atLimit = isOOS || sub.quantity >= maxAllowed;
+          const editableDate = homeData.cutoffStatus.earliestEditableDate;
+          const skipTargetLabel = homeData.cutoffStatus.isAfterCutoff ? editableDate : 'Tomorrow';
+          const isSkippedNext = Boolean(
+            sub.overrides?.some((o) => o.deliveryDate === editableDate && o.action === 'SKIP')
+          );
+          const isConfirmingCancel = confirmCancelId === sub.id;
+
           return (
             <View key={sub.id} style={styles.card}>
               <View style={styles.rowBetween}>
@@ -328,6 +353,11 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
                   </Text>
                   {isOOS && (
                     <Text style={styles.oosTag}>Out of stock — quantity increases paused</Text>
+                  )}
+                  {isSkippedNext && (
+                    <View style={styles.skippedPill}>
+                      <Text style={styles.skippedPillText}>Skipped for {editableDate}</Text>
+                    </View>
                   )}
                 </View>
                 <View style={styles.stepper}>
@@ -361,10 +391,14 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
 
               <View style={styles.btnRow}>
                 <TouchableOpacity
-                  style={styles.skipBtn}
-                  onPress={() => handleSkipTomorrow(sub.id, 'SKIP')}
+                  style={[styles.skipBtn, isSkippedNext && styles.unskipBtn]}
+                  onPress={() =>
+                    handleSkipEditableDate(sub.id, isSkippedNext ? 'UNSKIP' : 'SKIP')
+                  }
                 >
-                  <Text style={styles.skipText}>Skip Tomorrow</Text>
+                  <Text style={[styles.skipText, isSkippedNext && styles.unskipText]}>
+                    {isSkippedNext ? `Undo Skip (${skipTargetLabel})` : `Skip ${skipTargetLabel}`}
+                  </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.outlineBtn}
@@ -376,6 +410,30 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
                   <Text style={styles.outlineText}>Vacation Pause</Text>
                 </TouchableOpacity>
               </View>
+
+              {isConfirmingCancel ? (
+                <View style={styles.btnRow}>
+                  <TouchableOpacity
+                    style={styles.outlineBtn}
+                    onPress={() => setConfirmCancelId(null)}
+                  >
+                    <Text style={styles.outlineText}>Keep Plan</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.confirmCancelBtn}
+                    onPress={() => handleCancelSubscription(sub)}
+                  >
+                    <Text style={styles.confirmCancelText}>Confirm Cancel?</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <TouchableOpacity
+                  style={styles.cancelPlanBtn}
+                  onPress={() => setConfirmCancelId(sub.id)}
+                >
+                  <Text style={styles.cancelPlanText}>Cancel Plan</Text>
+                </TouchableOpacity>
+              )}
             </View>
           );
         })
@@ -729,5 +787,33 @@ const styles = StyleSheet.create({
   catBtnText: { fontSize: 10, fontWeight: '800', color: '#334155' },
   stepBtnDisabled: { opacity: 0.4 },
   oosTag: { fontSize: 11, fontWeight: '800', color: '#DC2626', marginTop: 2 },
+  skippedPill: {
+    alignSelf: 'flex-start',
+    backgroundColor: '#FEF3C7',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    marginTop: 4,
+  },
+  skippedPillText: { fontSize: 11, fontWeight: '800', color: '#92400E' },
+  unskipBtn: { backgroundColor: '#DCFCE7' },
+  unskipText: { color: '#166534' },
+  cancelPlanBtn: {
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    backgroundColor: '#FEF2F2',
+    borderRadius: 10,
+    paddingVertical: 8,
+    alignItems: 'center',
+  },
+  cancelPlanText: { color: '#B91C1C', fontWeight: '700', fontSize: 12 },
+  confirmCancelBtn: {
+    flex: 1,
+    backgroundColor: '#DC2626',
+    borderRadius: 10,
+    paddingVertical: 9,
+    alignItems: 'center',
+  },
+  confirmCancelText: { color: '#FFFFFF', fontWeight: '800', fontSize: 12 },
   inlineError: { fontSize: 12, fontWeight: '700', color: '#DC2626' },
 });

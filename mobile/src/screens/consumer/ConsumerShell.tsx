@@ -140,6 +140,11 @@ export function ConsumerShell({ user, onLogout }: Props) {
                 isAfterCutoff={homeData.cutoffStatus.isAfterCutoff}
                 cutoffTime={homeData.cutoffStatus.cutoffTime}
                 hasMilk1Offer={hasMilk1Offer}
+                subscriptions={homeData.subscriptions}
+                onManageSchedule={() => {
+                  setTab('schedule');
+                  loadHome(true);
+                }}
                 onActionCompleted={() => loadHome(true)}
               />
             )}

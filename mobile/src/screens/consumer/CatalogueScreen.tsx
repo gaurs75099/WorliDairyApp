@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -15,6 +15,7 @@ import { useLoading } from '../../components/LoadingOverlay';
 import { useToast } from '../../components/Toast';
 import { apiRequest } from '../../services/api';
 import { formatINR } from '../../services/format';
+import type { HomeData } from './ConsumerHomeScreen';
 
 export interface Product {
   id: string;
@@ -44,6 +45,8 @@ interface Props {
   isAfterCutoff: boolean;
   cutoffTime: string;
   hasMilk1Offer: boolean;
+  subscriptions: HomeData['subscriptions'];
+  onManageSchedule: () => void;
   onActionCompleted: () => void;
 }
 
@@ -54,6 +57,8 @@ export function CatalogueScreen({
   isAfterCutoff,
   cutoffTime,
   hasMilk1Offer,
+  subscriptions,
+  onManageSchedule,
   onActionCompleted,
 }: Props) {
   const insets = useSafeAreaInsets();
@@ -103,6 +108,16 @@ export function CatalogueScreen({
   const categories = ['ALL', ...Array.from(new Set(products.map((p) => p.category)))];
   const visible =
     categoryFilter === 'ALL' ? products : products.filter((p) => p.category === categoryFilter);
+
+  const subByProductId = useMemo(() => {
+    const map = new Map<string, HomeData['subscriptions'][number]>();
+    for (const s of subscriptions) {
+      if (s.status !== 'CANCELLED') {
+        map.set(s.product.id, s);
+      }
+    }
+    return map;
+  }, [subscriptions]);
 
   async function handleSubscribe() {
     if (!selectedProduct) return;
@@ -225,6 +240,7 @@ export function CatalogueScreen({
           visible.map((p) => {
             const isOOS = p.stockQty <= 0;
             const isLow = p.stockQty > 0 && p.stockQty <= 5;
+            const activeSub = subByProductId.get(p.id);
             return (
               <View key={p.id} style={[styles.card, isOOS && styles.cardOOS]}>
                 <View style={styles.rowBetween}>
@@ -252,6 +268,13 @@ export function CatalogueScreen({
                           : `In Stock (${p.stockQty}) · Max ${getMaxOrderable(p)}/order`}
                       </Text>
                     </View>
+                    {activeSub && (
+                      <View style={styles.subscribedPill}>
+                        <Text style={styles.subscribedText}>
+                          ✓ Subscribed · {activeSub.quantity}× {activeSub.frequency.toLowerCase().replace('_', ' ')}
+                        </Text>
+                      </View>
+                    )}
                     {p.description && <Text style={styles.prodDesc}>{p.description}</Text>}
                   </View>
                   <Text style={styles.prodPrice}>{formatINR(p.pricePaise)}</Text>
@@ -264,21 +287,30 @@ export function CatalogueScreen({
                 )}
 
                 <View style={styles.btnRow}>
-                  <TouchableOpacity
-                    style={[styles.subBtn, isOOS && styles.disabledBtn]}
-                    disabled={isOOS}
-                    onPress={() => {
-                      setSelectedProduct(p);
-                      setQty(1);
-                      setFrequency('DAILY');
-                      setStartDate(earliestEditableDate);
-                      setFormError(null);
-                    }}
-                  >
-                    <Text style={[styles.subBtnText, isOOS && styles.disabledBtnText]}>
-                      {isOOS ? 'Out of Stock' : 'Subscribe'}
-                    </Text>
-                  </TouchableOpacity>
+                  {activeSub ? (
+                    <TouchableOpacity
+                      style={styles.managePlanBtn}
+                      onPress={onManageSchedule}
+                    >
+                      <Text style={styles.managePlanBtnText}>Manage Plan →</Text>
+                    </TouchableOpacity>
+                  ) : (
+                    <TouchableOpacity
+                      style={[styles.subBtn, isOOS && styles.disabledBtn]}
+                      disabled={isOOS}
+                      onPress={() => {
+                        setSelectedProduct(p);
+                        setQty(1);
+                        setFrequency('DAILY');
+                        setStartDate(earliestEditableDate);
+                        setFormError(null);
+                      }}
+                    >
+                      <Text style={[styles.subBtnText, isOOS && styles.disabledBtnText]}>
+                        {isOOS ? 'Out of Stock' : 'Subscribe'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                   <TouchableOpacity
                     style={[styles.addonBtn, isOOS && styles.disabledBtn]}
                     disabled={isOOS}
@@ -464,6 +496,15 @@ const styles = StyleSheet.create({
   stockTextOk: { color: '#166534' },
   stockTextLow: { color: '#92400E' },
   stockTextOOS: { color: '#B91C1C' },
+  subscribedPill: {
+    alignSelf: 'flex-start',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    marginTop: 5,
+    backgroundColor: '#E0F2FE',
+  },
+  subscribedText: { fontSize: 11, fontWeight: '800', color: '#0369A1' },
   prodDesc: { fontSize: 12, color: '#475569', marginTop: 4 },
   prodPrice: { fontSize: 18, fontWeight: '800', color: '#1B6B3A' },
   promoPill: {
@@ -483,6 +524,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   subBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
+  managePlanBtn: {
+    flex: 1,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  managePlanBtnText: { color: '#1D4ED8', fontWeight: '800', fontSize: 13 },
   addonBtn: {
     flex: 1,
     backgroundColor: '#E7F5EC',

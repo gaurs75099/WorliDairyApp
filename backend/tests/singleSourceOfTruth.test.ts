@@ -475,4 +475,71 @@ describe('Single Source of Truth, Offline Sync & Server Lockout Integration', ()
     expect(addon2.status).toBe(400);
     expect(addon2.body.error).toMatch(/already booked 2 unit\(s\)/i);
   });
+
+  it('prevents duplicate non-cancelled subscriptions for the same product and allows re-subscribing after cancel', async () => {
+    await prisma.appSettings.update({
+      where: { id: 1 },
+      data: { orderCutoffTime: '23:59', riderLockoutTime: '07:00' },
+    });
+    const tomorrowIST = getISTDateString(new Date(Date.now() + 86_400_000));
+
+    const prodRes = await request(app)
+      .post('/api/admin/products')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'A2 Cultured Ghee Unique Test',
+        unit: '250 ml',
+        pricePaise: 32000,
+        category: 'GHEE',
+        stockQty: 20,
+        maxOrderQty: 5,
+      });
+    expect(prodRes.status).toBe(201);
+    const prodId = prodRes.body.product.id as string;
+
+    // 1. First subscription succeeds
+    const first = await request(app)
+      .post('/api/consumer/subscriptions')
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({
+        productId: prodId,
+        quantity: 1,
+        frequency: 'DAILY',
+        startDate: tomorrowIST,
+      });
+    expect(first.status).toBe(201);
+    const firstId = first.body.subscription.id as string;
+
+    // 2. Second active subscription for same product is rejected with 409
+    const duplicate = await request(app)
+      .post('/api/consumer/subscriptions')
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({
+        productId: prodId,
+        quantity: 2,
+        frequency: 'DAILY',
+        startDate: tomorrowIST,
+      });
+    expect(duplicate.status).toBe(409);
+    expect(duplicate.body.error).toMatch(/already have an active subscription/i);
+
+    // 3. Cancel the first subscription, then re-subscribing succeeds
+    const cancelRes = await request(app)
+      .patch(`/api/consumer/subscriptions/${firstId}`)
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({ status: 'CANCELLED' });
+    expect(cancelRes.status).toBe(200);
+    expect(cancelRes.body.subscription.status).toBe('CANCELLED');
+
+    const resub = await request(app)
+      .post('/api/consumer/subscriptions')
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({
+        productId: prodId,
+        quantity: 2,
+        frequency: 'DAILY',
+        startDate: tomorrowIST,
+      });
+    expect(resub.status).toBe(201);
+  });
 });

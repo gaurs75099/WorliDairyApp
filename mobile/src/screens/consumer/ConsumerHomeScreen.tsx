@@ -46,6 +46,7 @@ export interface HomeData {
     status: string;
     pauseStartDate: string | null;
     pauseEndDate: string | null;
+    overrides?: Array<{ id?: string; deliveryDate: string; action: string; quantity: number | null }>;
     product: { id: string; name: string; unit: string; pricePaise: number; stockQty?: number; maxOrderQty?: number };
   }>;
   todayDelivery: {
