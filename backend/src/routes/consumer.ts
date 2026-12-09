@@ -66,42 +66,65 @@ consumerRouter.get('/consumer/home', authenticate, requireRole('CONSUMER'), asyn
   const cutoffStatus = getOrderCutoffStatus(settings.orderCutoffTime);
   const tomorrowIST = cutoffStatus.tomorrowIST;
 
-  // Ensure tomorrow's delivery projection is up to date
-  await syncCustomerDeliveryForDate(userId, tomorrowIST);
+  // Ensure tomorrow's delivery projection is initialized, without overwriting locked post-cutoff state
+  const existingTomorrow = await prisma.delivery.findUnique({
+    where: { deliveryDate_customerId: { deliveryDate: tomorrowIST, customerId: userId } },
+    select: { id: true },
+  });
+  if (!cutoffStatus.isAfterCutoff || !existingTomorrow) {
+    await syncCustomerDeliveryForDate(userId, tomorrowIST);
+  }
 
-  const [user, wallet, gamification, subscriptions, todayDelivery, tomorrowDelivery, applicableOffers] =
-    await Promise.all([
-      prisma.user.findUniqueOrThrow({
-        where: { id: userId },
-        select: {
-          id: true,
-          name: true,
-          phone: true,
-          address: true,
-          deliveryInstructions: true,
-          emptyBottlesDue: true,
-        },
-      }),
-      getWalletSummary(userId),
-      getGamificationSummary(userId),
-      prisma.subscription.findMany({
-        where: { userId, status: { not: 'CANCELLED' } },
-        include: {
-          product: true,
-          overrides: { where: { deliveryDate: cutoffStatus.earliestEditableDate } },
-        },
-        orderBy: { createdAt: 'desc' },
-      }),
-      prisma.delivery.findUnique({
-        where: { deliveryDate_customerId: { deliveryDate: cutoffStatus.todayIST, customerId: userId } },
-        include: { items: true },
-      }),
-      prisma.delivery.findUnique({
-        where: { deliveryDate_customerId: { deliveryDate: tomorrowIST, customerId: userId } },
-        include: { items: true },
-      }),
-      getApplicableOffersForConsumer(userId),
-    ]);
+  const [
+    user,
+    wallet,
+    gamification,
+    subscriptions,
+    addons,
+    todayDelivery,
+    tomorrowDelivery,
+    applicableOffers,
+  ] = await Promise.all([
+    prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+        address: true,
+        deliveryInstructions: true,
+        emptyBottlesDue: true,
+      },
+    }),
+    getWalletSummary(userId),
+    getGamificationSummary(userId),
+    prisma.subscription.findMany({
+      where: { userId, status: { not: 'CANCELLED' } },
+      include: {
+        product: true,
+        overrides: { where: { deliveryDate: cutoffStatus.earliestEditableDate } },
+      },
+      orderBy: { createdAt: 'desc' },
+    }),
+    prisma.oneTimeAddon.findMany({
+      where: {
+        userId,
+        status: 'ACTIVE',
+        deliveryDate: { gte: cutoffStatus.todayIST },
+      },
+      include: { product: true },
+      orderBy: [{ deliveryDate: 'asc' }, { createdAt: 'desc' }],
+    }),
+    prisma.delivery.findUnique({
+      where: { deliveryDate_customerId: { deliveryDate: cutoffStatus.todayIST, customerId: userId } },
+      include: { items: true },
+    }),
+    prisma.delivery.findUnique({
+      where: { deliveryDate_customerId: { deliveryDate: tomorrowIST, customerId: userId } },
+      include: { items: true },
+    }),
+    getApplicableOffersForConsumer(userId),
+  ]);
 
   res.json({
     user,
@@ -116,6 +139,7 @@ consumerRouter.get('/consumer/home', authenticate, requireRole('CONSUMER'), asyn
     },
     gamification,
     subscriptions,
+    addons,
     todayDelivery,
     tomorrowDelivery,
     applicableOffers,
@@ -257,6 +281,26 @@ consumerRouter.patch('/consumer/subscriptions/:id', authenticate, requireRole('C
     return;
   }
 
+  if (existing.status === 'CANCELLED') {
+    res.status(400).json({
+      error: 'Cannot modify a cancelled subscription. Please subscribe again from the Catalogue.',
+    });
+    return;
+  }
+
+  const nextFreq = parsed.data.frequency ?? existing.frequency;
+  if (nextFreq === 'WEEKDAYS' && parsed.data.weekdays !== undefined && parsed.data.weekdays.length === 0) {
+    res.status(400).json({ error: 'Please select at least one weekday for WEEKDAYS frequency' });
+    return;
+  }
+  if (parsed.data.frequency === 'WEEKDAYS' && (!parsed.data.weekdays || parsed.data.weekdays.length === 0)) {
+    const existingDays: number[] = existing.weekdays ? JSON.parse(existing.weekdays) : [];
+    if (existingDays.length === 0) {
+      res.status(400).json({ error: 'Please select at least one weekday for WEEKDAYS frequency' });
+      return;
+    }
+  }
+
   if (parsed.data.quantity !== undefined || (parsed.data.status === 'ACTIVE' && existing.status !== 'ACTIVE')) {
     const qtyToValidate = parsed.data.quantity ?? existing.quantity;
     const stockError = validateProductStock(existing.product, qtyToValidate);
@@ -324,7 +368,11 @@ consumerRouter.patch('/consumer/subscriptions/:id', authenticate, requireRole('C
     data: {
       ...(parsed.data.quantity !== undefined ? { quantity: parsed.data.quantity } : {}),
       ...(parsed.data.frequency !== undefined ? { frequency: parsed.data.frequency } : {}),
-      ...(parsed.data.weekdays !== undefined ? { weekdays: JSON.stringify(parsed.data.weekdays) } : {}),
+      ...(parsed.data.frequency !== undefined && parsed.data.frequency !== 'WEEKDAYS'
+        ? { weekdays: null }
+        : parsed.data.weekdays !== undefined
+        ? { weekdays: JSON.stringify(parsed.data.weekdays) }
+        : {}),
       ...(parsed.data.pauseStartDate !== undefined ? { pauseStartDate: parsed.data.pauseStartDate } : {}),
       ...(parsed.data.pauseEndDate !== undefined ? { pauseEndDate: parsed.data.pauseEndDate } : {}),
       ...(parsed.data.status !== undefined ? { status: parsed.data.status } : {}),
@@ -538,9 +586,16 @@ consumerRouter.post('/consumer/addons', authenticate, requireRole('CONSUMER'), a
 });
 
 consumerRouter.delete('/consumer/addons/:id', authenticate, requireRole('CONSUMER'), async (req, res) => {
-  const addon = await prisma.oneTimeAddon.findUnique({ where: { id: String(req.params.id) } });
+  const addon = await prisma.oneTimeAddon.findUnique({
+    where: { id: String(req.params.id) },
+    include: { product: true },
+  });
   if (!addon || addon.userId !== req.authUser!.id) {
     res.status(404).json({ error: 'Add-on not found' });
+    return;
+  }
+  if (addon.status === 'CANCELLED') {
+    res.status(400).json({ error: 'This add-on has already been removed.' });
     return;
   }
 
@@ -561,7 +616,11 @@ consumerRouter.delete('/consumer/addons/:id', authenticate, requireRole('CONSUME
   });
 
   const delivery = await syncCustomerDeliveryForDate(req.authUser!.id, addon.deliveryDate);
-  res.json({ success: true, delivery });
+  res.json({
+    success: true,
+    delivery,
+    message: `Removed ${addon.quantity}× ${addon.product.name} add-on for ${addon.deliveryDate}.`,
+  });
 });
 
 // Delivery calendar (past materialized + upcoming projection)

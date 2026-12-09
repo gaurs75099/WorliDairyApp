@@ -17,8 +17,10 @@ import * as ImagePicker from 'expo-image-picker';
 import { useLoading } from '../../components/LoadingOverlay';
 import { useToast } from '../../components/Toast';
 import { apiRequest } from '../../services/api';
-import { formatShortDate } from '../../services/format';
+import { formatINR, formatShortDate } from '../../services/format';
 import { HomeData } from './ConsumerHomeScreen';
+
+const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 interface CalendarDay {
   date: string;
@@ -77,6 +79,10 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
   const [compError, setCompError] = useState<string | null>(null);
   const [compPhoto, setCompPhoto] = useState<string | null>(null);
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const [editFreqSub, setEditFreqSub] = useState<HomeData['subscriptions'][number] | null>(null);
+  const [editFrequency, setEditFrequency] = useState<'DAILY' | 'ALTERNATE_DAYS' | 'WEEKDAYS'>('DAILY');
+  const [editWeekdays, setEditWeekdays] = useState<number[]>([1, 3, 5]);
+  const [editFreqError, setEditFreqError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   async function loadExtras() {
@@ -136,6 +142,82 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
       });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to cancel subscription', 'error');
+    }
+  }
+
+  function openEditFrequencyModal(sub: HomeData['subscriptions'][number]) {
+    setEditFreqError(null);
+    const freq =
+      sub.frequency === 'ALTERNATE_DAYS' || sub.frequency === 'WEEKDAYS'
+        ? sub.frequency
+        : 'DAILY';
+    setEditFrequency(freq);
+    let parsedDays: number[] = [1, 3, 5];
+    if (sub.weekdays) {
+      try {
+        const arr = JSON.parse(sub.weekdays);
+        if (Array.isArray(arr) && arr.length > 0) parsedDays = arr;
+      } catch {
+        // Fallback to default Mon/Wed/Fri
+      }
+    }
+    setEditWeekdays(parsedDays);
+    setEditFreqSub(sub);
+  }
+
+  function toggleEditWeekday(dayIdx: number) {
+    setEditFreqError(null);
+    setEditWeekdays((prev) =>
+      prev.includes(dayIdx) ? prev.filter((d) => d !== dayIdx) : [...prev, dayIdx].sort()
+    );
+  }
+
+  async function handleSaveFrequency() {
+    if (!editFreqSub) return;
+    setEditFreqError(null);
+    if (editFrequency === 'WEEKDAYS' && editWeekdays.length === 0) {
+      setEditFreqError('Please select at least one delivery weekday.');
+      return;
+    }
+    try {
+      await withLoading('Updating plan frequency...', async () => {
+        const res = await apiRequest<{ notice?: string }>(
+          `/consumer/subscriptions/${editFreqSub.id}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              frequency: editFrequency,
+              weekdays: editFrequency === 'WEEKDAYS' ? editWeekdays : undefined,
+            }),
+          }
+        );
+        setEditFreqSub(null);
+        showToast(res.notice || 'Subscription plan updated.', 'success');
+        onRefresh();
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to update frequency';
+      setEditFreqError(msg);
+      showToast(msg, 'error');
+    }
+  }
+
+  async function handleRemoveAddon(
+    addon: NonNullable<HomeData['addons']>[number]
+  ) {
+    try {
+      await withLoading(`Removing ${addon.product.name}...`, async () => {
+        const res = await apiRequest<{ message?: string }>(`/consumer/addons/${addon.id}`, {
+          method: 'DELETE',
+        });
+        showToast(
+          res.message || `Removed ${addon.quantity}× ${addon.product.name} add-on.`,
+          'success'
+        );
+        onRefresh();
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to remove add-on', 'error');
     }
   }
 
@@ -427,16 +509,63 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
                   </TouchableOpacity>
                 </View>
               ) : (
-                <TouchableOpacity
-                  style={styles.cancelPlanBtn}
-                  onPress={() => setConfirmCancelId(sub.id)}
-                >
-                  <Text style={styles.cancelPlanText}>Cancel Plan</Text>
-                </TouchableOpacity>
+                <View style={styles.btnRow}>
+                  <TouchableOpacity
+                    style={styles.outlineBtn}
+                    onPress={() => openEditFrequencyModal(sub)}
+                  >
+                    <Text style={styles.outlineText}>Edit Plan</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.cancelPlanBtn, { flex: 1 }]}
+                    onPress={() => setConfirmCancelId(sub.id)}
+                  >
+                    <Text style={styles.cancelPlanText}>Cancel Plan</Text>
+                  </TouchableOpacity>
+                </View>
               )}
             </View>
           );
         })
+      )}
+
+      {/* Upcoming One-Time Add-ons */}
+      {(homeData.addons?.length ?? 0) > 0 && (
+        <>
+          <Text style={styles.sectionTitle}>Upcoming One-Time Add-ons</Text>
+          {homeData.addons!.map((addon) => {
+            const isLocked = addon.deliveryDate < homeData.cutoffStatus.earliestEditableDate;
+            return (
+              <View key={addon.id} style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.subTitle}>
+                      {addon.quantity}× {addon.product.name} ({addon.product.unit})
+                    </Text>
+                    <Text style={styles.mutedText}>
+                      Delivery: {formatShortDate(addon.deliveryDate)} ({addon.deliveryDate}) ·{' '}
+                      {formatINR(addon.product.pricePaise * addon.quantity)}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    style={[styles.addonRemoveBtn, isLocked && styles.addonRemoveLockedBtn]}
+                    disabled={isLocked}
+                    onPress={() => handleRemoveAddon(addon)}
+                  >
+                    <Text
+                      style={[
+                        styles.addonRemoveText,
+                        isLocked && styles.addonRemoveLockedText,
+                      ]}
+                    >
+                      {isLocked ? 'Locked (Cutoff Passed)' : 'Remove'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            );
+          })}
+        </>
       )}
 
       {/* Delivery Calendar */}
@@ -533,6 +662,70 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
           ))
         )}
       </View>
+
+      {/* Edit Plan Frequency Modal */}
+      <Modal visible={Boolean(editFreqSub)} transparent animationType="slide">
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom, 22) }]}>
+            <Text style={styles.modalTitle}>Edit Plan: {editFreqSub?.product.name}</Text>
+            <Text style={styles.mutedText}>
+              Changes apply starting {homeData.cutoffStatus.earliestEditableDate}.
+            </Text>
+            <Text style={styles.label}>Delivery Frequency</Text>
+            <View style={styles.btnRow}>
+              {(['DAILY', 'ALTERNATE_DAYS', 'WEEKDAYS'] as const).map((f) => (
+                <TouchableOpacity
+                  key={f}
+                  onPress={() => {
+                    setEditFrequency(f);
+                    setEditFreqError(null);
+                  }}
+                  style={[styles.catBtn, editFrequency === f && styles.catBtnActive]}
+                >
+                  <Text style={[styles.catBtnText, editFrequency === f && { color: '#fff' }]}>
+                    {f === 'DAILY' ? 'DAILY' : f === 'ALTERNATE_DAYS' ? 'ALTERNATE' : 'WEEKDAYS'}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            {editFrequency === 'WEEKDAYS' && (
+              <View style={styles.weekdayRow}>
+                {WEEKDAY_LABELS.map((lbl, idx) => (
+                  <TouchableOpacity
+                    key={lbl}
+                    onPress={() => toggleEditWeekday(idx)}
+                    style={[styles.dayBtn, editWeekdays.includes(idx) && styles.dayBtnActive]}
+                  >
+                    <Text
+                      style={[
+                        styles.dayText,
+                        editWeekdays.includes(idx) && styles.dayTextActive,
+                      ]}
+                    >
+                      {lbl}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+            {editFreqError && <Text style={styles.inlineError}>{editFreqError}</Text>}
+            <View style={styles.btnRow}>
+              <TouchableOpacity
+                style={styles.outlineBtn}
+                onPress={() => setEditFreqSub(null)}
+              >
+                <Text style={styles.outlineText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.saveBtn} onPress={handleSaveFrequency}>
+                <Text style={styles.saveBtnText}>Save Plan</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
 
       {/* Vacation Pause Modal */}
       <Modal visible={Boolean(pauseModalSubId)} transparent animationType="slide">
@@ -815,5 +1008,30 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   confirmCancelText: { color: '#FFFFFF', fontWeight: '800', fontSize: 12 },
+  addonRemoveBtn: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  addonRemoveLockedBtn: {
+    backgroundColor: '#F1F5F9',
+    borderColor: '#CBD5E1',
+  },
+  addonRemoveText: { fontSize: 12, fontWeight: '800', color: '#B91C1C' },
+  addonRemoveLockedText: { color: '#64748B' },
+  weekdayRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
+  dayBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+  },
+  dayBtnActive: { backgroundColor: '#1B6B3A', borderColor: '#1B6B3A' },
+  dayText: { fontSize: 11, fontWeight: '700', color: '#475569' },
+  dayTextActive: { color: '#FFFFFF' },
   inlineError: { fontSize: 12, fontWeight: '700', color: '#DC2626' },
 });

@@ -43,11 +43,19 @@ export interface HomeData {
     id: string;
     quantity: number;
     frequency: string;
+    weekdays?: string | null;
     status: string;
     pauseStartDate: string | null;
     pauseEndDate: string | null;
     overrides?: Array<{ id?: string; deliveryDate: string; action: string; quantity: number | null }>;
     product: { id: string; name: string; unit: string; pricePaise: number; stockQty?: number; maxOrderQty?: number };
+  }>;
+  addons?: Array<{
+    id: string;
+    deliveryDate: string;
+    quantity: number;
+    status: string;
+    product: { id: string; name: string; unit: string; pricePaise: number };
   }>;
   todayDelivery: {
     id: string;
@@ -217,7 +225,7 @@ export function ConsumerHomeScreen({ data, refreshing, onRefresh, onNavigateTab,
         )}
 
         <View style={styles.actionRow}>
-          {firstSub && (!isTomorrowSkipped || data.cutoffStatus.isAfterCutoff) && (
+          {activeSubs.length === 1 && firstSub && (!isTomorrowSkipped || data.cutoffStatus.isAfterCutoff) ? (
             <TouchableOpacity
               style={styles.skipBtn}
               onPress={() =>
@@ -235,7 +243,14 @@ export function ConsumerHomeScreen({ data, refreshing, onRefresh, onNavigateTab,
                   : 'Skip Tomorrow'}
               </Text>
             </TouchableOpacity>
-          )}
+          ) : activeSubs.length > 1 ? (
+            <TouchableOpacity
+              style={styles.skipBtn}
+              onPress={() => onNavigateTab('schedule')}
+            >
+              <Text style={styles.skipBtnText}>Manage / Skip Plans →</Text>
+            </TouchableOpacity>
+          ) : null}
           <TouchableOpacity
             style={styles.outlineBtn}
             onPress={() => onNavigateTab('catalogue')}

@@ -542,4 +542,95 @@ describe('Single Source of Truth, Offline Sync & Server Lockout Integration', ()
       });
     expect(resub.status).toBe(201);
   });
+
+  it('supports one-time add-on removal, rejects invalid weekday updates, and preserves post-cutoff locked tomorrow delivery on cancel', async () => {
+    await prisma.appSettings.update({
+      where: { id: 1 },
+      data: { orderCutoffTime: '23:59', riderLockoutTime: '07:00' },
+    });
+    const tomorrowIST = getISTDateString(new Date(Date.now() + 86_400_000));
+    const dayAfterIST = getISTDateString(new Date(Date.now() + 2 * 86_400_000));
+
+    // 1. Book add-on for day-after-tomorrow -> remove it -> double-delete returns 400
+    const addonRes = await request(app)
+      .post('/api/consumer/addons')
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({
+        productId: curdId,
+        quantity: 1,
+        deliveryDate: dayAfterIST,
+      });
+    expect(addonRes.status).toBe(201);
+    const addonId = addonRes.body.addon.id as string;
+
+    const del1 = await request(app)
+      .delete(`/api/consumer/addons/${addonId}`)
+      .set('Authorization', `Bearer ${consumerToken}`);
+    expect(del1.status).toBe(200);
+    expect(del1.body.message).toMatch(/Removed/i);
+
+    const del2 = await request(app)
+      .delete(`/api/consumer/addons/${addonId}`)
+      .set('Authorization', `Bearer ${consumerToken}`);
+    expect(del2.status).toBe(400);
+    expect(del2.body.error).toMatch(/already been removed/i);
+
+    // 2. Book add-on for tomorrow before cutoff, then close cutoff (00:00) -> delete must fail
+    const tmwAddon = await request(app)
+      .post('/api/consumer/addons')
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({
+        productId: curdId,
+        quantity: 1,
+        deliveryDate: tomorrowIST,
+      });
+    expect(tmwAddon.status).toBe(201);
+
+    await prisma.appSettings.update({
+      where: { id: 1 },
+      data: { orderCutoffTime: '00:00' },
+    });
+
+    const lateDel = await request(app)
+      .delete(`/api/consumer/addons/${tmwAddon.body.addon.id}`)
+      .set('Authorization', `Bearer ${consumerToken}`);
+    expect(lateDel.status).toBe(400);
+    expect(lateDel.body.error).toMatch(/cutoff/i);
+
+    // 3. Rejects updating a subscription to WEEKDAYS with empty weekdays[]
+    const badFreq = await request(app)
+      .patch(`/api/consumer/subscriptions/${subId}`)
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({ frequency: 'WEEKDAYS', weekdays: [] });
+    expect(badFreq.status).toBe(400);
+    expect(badFreq.body.error).toMatch(/weekday/i);
+
+    // 4. Cancelling subscription after cutoff preserves tomorrow's locked delivery even across GET /consumer/home,
+    // and further updates to cancelled subscription return 400.
+    const homeBeforeCancel = await request(app)
+      .get('/api/consumer/home')
+      .set('Authorization', `Bearer ${consumerToken}`);
+    expect(homeBeforeCancel.status).toBe(200);
+    expect(homeBeforeCancel.body.tomorrowDelivery?.items?.length).toBeGreaterThan(0);
+    expect(Array.isArray(homeBeforeCancel.body.addons)).toBe(true);
+
+    const cancelAfterCutoff = await request(app)
+      .patch(`/api/consumer/subscriptions/${subId}`)
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({ status: 'CANCELLED' });
+    expect(cancelAfterCutoff.status).toBe(200);
+
+    const homeAfterCancel = await request(app)
+      .get('/api/consumer/home')
+      .set('Authorization', `Bearer ${consumerToken}`);
+    expect(homeAfterCancel.status).toBe(200);
+    expect(homeAfterCancel.body.tomorrowDelivery?.items?.length).toBeGreaterThan(0);
+
+    const updateCancelled = await request(app)
+      .patch(`/api/consumer/subscriptions/${subId}`)
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({ quantity: 2 });
+    expect(updateCancelled.status).toBe(400);
+    expect(updateCancelled.body.error).toMatch(/cancelled/i);
+  });
 });
