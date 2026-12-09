@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, UserPlus, Check } from 'lucide-react';
+import { useToast } from '../components/Toast';
 import { apiFetch } from '../lib/api';
 
 interface Rider {
@@ -24,6 +25,7 @@ interface Customer {
 }
 
 export function RidersPage() {
+  const { showToast } = useToast();
   const [riders, setRiders] = useState<Rider[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
@@ -62,10 +64,13 @@ export function RidersPage() {
         method: 'POST',
         body: JSON.stringify({ name: riderName, phone: riderPhone }),
       });
+      showToast(`Rider "${riderName}" added!`, 'success');
       setAddModal(false);
       setRiderName('');
       setRiderPhone('');
       await load();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to add rider', 'error');
     } finally {
       setSaving(false);
     }
@@ -88,8 +93,11 @@ export function RidersPage() {
         method: 'POST',
         body: JSON.stringify({ customerIds: selectedIds }),
       });
+      showToast(`Assigned ${selectedIds.length} stop(s) to ${assignRider.name}.`, 'success');
       setAssignRider(null);
       await load();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to assign stops', 'error');
     } finally {
       setSaving(false);
     }

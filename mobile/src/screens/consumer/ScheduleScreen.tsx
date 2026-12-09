@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
+import { useLoading } from '../../components/LoadingOverlay';
 import { useToast } from '../../components/Toast';
 import { apiRequest } from '../../services/api';
 import { formatShortDate } from '../../services/format';
@@ -51,6 +52,7 @@ const INSTRUCTION_PRESETS = [
 export function ScheduleScreen({ homeData, onRefresh }: Props) {
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
+  const { withLoading } = useLoading();
   const [calendarDays, setCalendarDays] = useState<CalendarDay[]>([]);
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [instructions, setInstructions] = useState(homeData.user.deliveryInstructions ?? '');
@@ -87,20 +89,23 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
 
   async function handleSkipTomorrow(subId: string, action: 'SKIP' | 'UNSKIP') {
     try {
-      await apiRequest(`/consumer/subscriptions/${subId}/skip`, {
-        method: 'POST',
-        body: JSON.stringify({
-          deliveryDate: homeData.cutoffStatus.tomorrowIST,
-          action,
-        }),
+      await withLoading('Updating schedule...', async () => {
+        const res = await apiRequest<{ message?: string }>(`/consumer/subscriptions/${subId}/skip`, {
+          method: 'POST',
+          body: JSON.stringify({
+            deliveryDate: homeData.cutoffStatus.tomorrowIST,
+            action,
+          }),
+        });
+        showToast(
+          res.message ||
+            (action === 'SKIP'
+              ? `Skipped delivery for ${homeData.cutoffStatus.tomorrowIST}.`
+              : `Resumed delivery for ${homeData.cutoffStatus.tomorrowIST}.`),
+          'success'
+        );
+        onRefresh();
       });
-      showToast(
-        action === 'SKIP'
-          ? `Skipped delivery for ${homeData.cutoffStatus.tomorrowIST}.`
-          : `Resumed delivery for ${homeData.cutoffStatus.tomorrowIST}.`,
-        'success'
-      );
-      onRefresh();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to update', 'error');
     }
@@ -109,12 +114,14 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
   async function handleChangeQuantity(subId: string, nextQty: number) {
     if (nextQty < 1) return;
     try {
-      const res = await apiRequest<{ notice: string }>(`/consumer/subscriptions/${subId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ quantity: nextQty }),
+      await withLoading('Updating quantity...', async () => {
+        const res = await apiRequest<{ notice: string }>(`/consumer/subscriptions/${subId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ quantity: nextQty }),
+        });
+        showToast(res.notice, 'success');
+        onRefresh();
       });
-      showToast(res.notice, 'success');
-      onRefresh();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to update quantity', 'error');
     }
@@ -123,19 +130,21 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
   async function handleSavePause() {
     if (!pauseModalSubId) return;
     try {
-      const res = await apiRequest<{ notice: string }>(
-        `/consumer/subscriptions/${pauseModalSubId}`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify({
-            pauseStartDate: pauseStart,
-            pauseEndDate: pauseEnd,
-          }),
-        }
-      );
-      setPauseModalSubId(null);
-      showToast(`Vacation pause saved! ${res.notice}`, 'success');
-      onRefresh();
+      await withLoading('Scheduling vacation pause...', async () => {
+        const res = await apiRequest<{ notice: string }>(
+          `/consumer/subscriptions/${pauseModalSubId}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              pauseStartDate: pauseStart,
+              pauseEndDate: pauseEnd,
+            }),
+          }
+        );
+        setPauseModalSubId(null);
+        showToast(`Vacation pause saved! ${res.notice}`, 'success');
+        onRefresh();
+      });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Invalid vacation dates', 'error');
     }
@@ -143,12 +152,14 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
 
   async function handleClearPause(subId: string) {
     try {
-      await apiRequest(`/consumer/subscriptions/${subId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ pauseStartDate: null, pauseEndDate: null }),
+      await withLoading('Resuming subscription...', async () => {
+        await apiRequest(`/consumer/subscriptions/${subId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ pauseStartDate: null, pauseEndDate: null }),
+        });
+        showToast('Subscription resumed! Vacation pause cleared.', 'success');
+        onRefresh();
       });
-      showToast('Subscription resumed! Vacation pause cleared.', 'success');
-      onRefresh();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to resume', 'error');
     }
@@ -157,12 +168,14 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
   async function handleSaveInstructions() {
     setSavingInstr(true);
     try {
-      await apiRequest('/consumer/instructions', {
-        method: 'PATCH',
-        body: JSON.stringify({ deliveryInstructions: instructions }),
+      await withLoading('Saving delivery instructions...', async () => {
+        await apiRequest('/consumer/instructions', {
+          method: 'PATCH',
+          body: JSON.stringify({ deliveryInstructions: instructions }),
+        });
+        showToast('Delivery instructions updated for your rider.', 'success');
+        onRefresh();
       });
-      showToast('Delivery instructions updated for your rider.', 'success');
-      onRefresh();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to save instructions', 'error');
     } finally {
@@ -190,19 +203,24 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
       return;
     }
     try {
-      await apiRequest('/consumer/complaints', {
-        method: 'POST',
-        body: JSON.stringify({
-          category: compCategory,
-          description: compDesc.trim(),
-          photoUrl: compPhoto ?? undefined,
-        }),
+      await withLoading('Submitting complaint...', async () => {
+        const res = await apiRequest<{ message?: string }>('/consumer/complaints', {
+          method: 'POST',
+          body: JSON.stringify({
+            category: compCategory,
+            description: compDesc.trim(),
+            photoUrl: compPhoto ?? undefined,
+          }),
+        });
+        setComplaintModal(false);
+        setCompDesc('');
+        setCompPhoto(null);
+        showToast(
+          res.message || 'Complaint submitted! Ops team will review & issue refund if eligible.',
+          'success'
+        );
+        loadExtras();
       });
-      setComplaintModal(false);
-      setCompDesc('');
-      setCompPhoto(null);
-      showToast('Complaint submitted! Ops team will review & issue refund if eligible.', 'success');
-      loadExtras();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to submit complaint', 'error');
     }

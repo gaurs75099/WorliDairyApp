@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
   ScrollView,
   StyleSheet,
@@ -9,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLoading } from '../../components/LoadingOverlay';
 import { useToast } from '../../components/Toast';
 import { apiRequest } from '../../services/api';
 import { formatINR } from '../../services/format';
@@ -42,7 +44,9 @@ export function CatalogueScreen({
 }: Props) {
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
+  const { withLoading } = useLoading();
   const [products, setProducts] = useState<Product[]>([]);
+  const [loadingProducts, setLoadingProducts] = useState(true);
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [qty, setQty] = useState(1);
@@ -52,8 +56,12 @@ export function CatalogueScreen({
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    apiRequest<{ products: Product[] }>('/products').then((res) => setProducts(res.products));
-  }, []);
+    setLoadingProducts(true);
+    apiRequest<{ products: Product[] }>('/products')
+      .then((res) => setProducts(res.products))
+      .catch((err) => showToast(err instanceof Error ? err.message : 'Failed to load catalogue', 'error'))
+      .finally(() => setLoadingProducts(false));
+  }, [showToast]);
 
   const categories = ['ALL', ...Array.from(new Set(products.map((p) => p.category)))];
   const visible =
@@ -64,22 +72,24 @@ export function CatalogueScreen({
     const chosenStartDate = startDate.trim() || earliestEditableDate;
     setSaving(true);
     try {
-      await apiRequest('/consumer/subscriptions', {
-        method: 'POST',
-        body: JSON.stringify({
-          productId: selectedProduct.id,
-          quantity: qty,
-          frequency,
-          weekdays: frequency === 'WEEKDAYS' ? weekdays : undefined,
-          startDate: chosenStartDate,
-        }),
+      await withLoading('Creating subscription...', async () => {
+        const res = await apiRequest<{ message?: string }>('/consumer/subscriptions', {
+          method: 'POST',
+          body: JSON.stringify({
+            productId: selectedProduct.id,
+            quantity: qty,
+            frequency,
+            weekdays: frequency === 'WEEKDAYS' ? weekdays : undefined,
+            startDate: chosenStartDate,
+          }),
+        });
+        setSelectedProduct(null);
+        showToast(
+          res.message || `Subscribed to ${selectedProduct.name} starting ${chosenStartDate}!`,
+          'success'
+        );
+        onActionCompleted();
       });
-      setSelectedProduct(null);
-      showToast(
-        `Subscribed to ${selectedProduct.name} starting ${chosenStartDate}!`,
-        'success'
-      );
-      onActionCompleted();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to create subscription', 'error');
     } finally {
@@ -89,16 +99,18 @@ export function CatalogueScreen({
 
   async function handleOneTimeAddon(product: Product) {
     try {
-      await apiRequest('/consumer/addons', {
-        method: 'POST',
-        body: JSON.stringify({
-          productId: product.id,
-          quantity: 1,
-          deliveryDate: earliestEditableDate,
-        }),
+      await withLoading(`Adding ${product.name}...`, async () => {
+        await apiRequest('/consumer/addons', {
+          method: 'POST',
+          body: JSON.stringify({
+            productId: product.id,
+            quantity: 1,
+            deliveryDate: earliestEditableDate,
+          }),
+        });
+        showToast(`1× ${product.name} added for ${earliestEditableDate}.`, 'success');
+        onActionCompleted();
       });
-      showToast(`1× ${product.name} added for ${earliestEditableDate}.`, 'success');
-      onActionCompleted();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to add item', 'error');
     }
@@ -127,7 +139,13 @@ export function CatalogueScreen({
       </ScrollView>
 
       <ScrollView contentContainerStyle={styles.list}>
-        {visible.map((p) => (
+        {loadingProducts ? (
+          <View style={styles.loaderBox}>
+            <ActivityIndicator size="large" color="#1B6B3A" />
+            <Text style={styles.loaderText}>Loading fresh dairy catalogue...</Text>
+          </View>
+        ) : (
+          visible.map((p) => (
           <View key={p.id} style={styles.card}>
             <View style={styles.rowBetween}>
               <View style={{ flex: 1 }}>
@@ -168,7 +186,8 @@ export function CatalogueScreen({
               </TouchableOpacity>
             </View>
           </View>
-        ))}
+        ))
+        )}
       </ScrollView>
 
       {/* Subscribe Modal */}
@@ -284,6 +303,8 @@ const styles = StyleSheet.create({
   catChipText: { fontSize: 12, fontWeight: '700', color: '#475569' },
   catChipTextActive: { color: '#FFFFFF' },
   list: { padding: 16, gap: 12, paddingBottom: 32 },
+  loaderBox: { paddingVertical: 48, alignItems: 'center', gap: 10 },
+  loaderText: { fontSize: 13, color: '#64748B', fontWeight: '600' },
   card: {
     backgroundColor: '#FFFFFF',
     borderRadius: 16,

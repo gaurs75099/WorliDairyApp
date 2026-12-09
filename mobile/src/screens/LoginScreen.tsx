@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLoading } from '../components/LoadingOverlay';
 import { useToast } from '../components/Toast';
 import { apiRequest, getApiBaseUrl, setApiBaseUrl, setAuthToken } from '../services/api';
 
@@ -37,6 +38,7 @@ const DEMO_ACCOUNTS = [
 export function LoginScreen({ onLoginSuccess }: Props) {
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
+  const { withLoading } = useLoading();
   const [phone, setPhone] = useState('9876543210');
   const [otp, setOtp] = useState('123456');
   const [name, setName] = useState('');
@@ -76,18 +78,22 @@ export function LoginScreen({ onLoginSuccess }: Props) {
     setError(null);
     setLoading(true);
     try {
-      const res = await apiRequest<{ token: string; user: AuthUser }>('/auth/verify-otp', {
-        method: 'POST',
-        body: JSON.stringify({
-          phone: targetPhone,
-          otp: otp.trim() || '123456',
-          ...(name.trim() ? { name: name.trim() } : {}),
-        }),
+      await withLoading('Signing in...', async () => {
+        const res = await apiRequest<{ token: string; user: AuthUser }>('/auth/verify-otp', {
+          method: 'POST',
+          body: JSON.stringify({
+            phone: targetPhone,
+            otp: otp.trim() || '123456',
+            ...(name.trim() ? { name: name.trim() } : {}),
+          }),
+        });
+        await setAuthToken(res.token);
+        onLoginSuccess(res.user);
       });
-      await setAuthToken(res.token);
-      onLoginSuccess(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Invalid OTP');
+      const msg = err instanceof Error ? err.message : 'Invalid OTP';
+      setError(msg);
+      showToast(msg, 'error');
     } finally {
       setLoading(false);
     }

@@ -9,6 +9,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useLoading } from '../../components/LoadingOverlay';
 import { useToast } from '../../components/Toast';
 import { apiRequest } from '../../services/api';
 import { AuthUser } from '../LoginScreen';
@@ -27,6 +28,7 @@ interface Props {
 export function ConsumerShell({ user, onLogout }: Props) {
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
+  const { withLoading } = useLoading();
   const [tab, setTab] = useState<ConsumerTab>('home');
   const [homeData, setHomeData] = useState<HomeData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -66,21 +68,20 @@ export function ConsumerShell({ user, onLogout }: Props) {
   async function handleSkipDate(subscriptionId: string, targetDate: string) {
     if (!homeData) return;
     try {
-      const res = await apiRequest<{ message?: string }>(
-        `/consumer/subscriptions/${subscriptionId}/skip`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            deliveryDate: targetDate,
-            action: 'SKIP',
-          }),
-        }
-      );
-      showToast(
-        res.message || `Skipped delivery for ${targetDate}.`,
-        'success'
-      );
-      await loadHome(true);
+      await withLoading('Updating delivery schedule...', async () => {
+        const res = await apiRequest<{ message?: string }>(
+          `/consumer/subscriptions/${subscriptionId}/skip`,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              deliveryDate: targetDate,
+              action: 'SKIP',
+            }),
+          }
+        );
+        showToast(res.message || `Skipped delivery for ${targetDate}.`, 'success');
+        await loadHome(true);
+      });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Cannot skip delivery', 'error');
     }

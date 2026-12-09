@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, Edit3, CheckCircle, XCircle } from 'lucide-react';
+import { useToast } from '../components/Toast';
 import { apiFetch, formatINR } from '../lib/api';
 
 interface Product {
@@ -16,6 +17,7 @@ interface Product {
 const CATEGORIES = ['MILK', 'CURD', 'PANEER', 'GHEE', 'BUTTER', 'BUTTERMILK'] as const;
 
 export function ProductsPage() {
+  const { showToast } = useToast();
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
@@ -75,25 +77,34 @@ export function ProductsPage() {
           method: 'PATCH',
           body: JSON.stringify({ name, unit, pricePaise, category, description, usesGlassBottle }),
         });
+        showToast(`Updated "${name}" successfully.`, 'success');
       } else {
         await apiFetch('/admin/products', {
           method: 'POST',
           body: JSON.stringify({ name, unit, pricePaise, category, description, usesGlassBottle }),
         });
+        showToast(`Added product "${name}" to catalogue.`, 'success');
       }
       setModalOpen(false);
       await load();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save product', 'error');
     } finally {
       setSaving(false);
     }
   }
 
   async function toggleActive(p: Product) {
-    await apiFetch(`/admin/products/${p.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isActive: !p.isActive }),
-    });
-    await load();
+    try {
+      await apiFetch(`/admin/products/${p.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: !p.isActive }),
+      });
+      showToast(`${p.name} marked ${!p.isActive ? 'Active' : 'Inactive'}.`, 'info');
+      await load();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update product status', 'error');
+    }
   }
 
   return (

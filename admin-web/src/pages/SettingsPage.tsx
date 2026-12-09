@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Save, CheckCircle2, PlayCircle, ShieldCheck } from 'lucide-react';
+import { useToast } from '../components/Toast';
 import { apiFetch } from '../lib/api';
 
 interface Settings {
@@ -9,6 +10,7 @@ interface Settings {
 }
 
 export function SettingsPage() {
+  const { showToast } = useToast();
   const [settings, setSettings] = useState<Settings>({
     orderCutoffTime: '20:00',
     riderLockoutTime: '07:00',
@@ -36,13 +38,15 @@ export function SettingsPage() {
         body: JSON.stringify({ ...settings, reopenMissedToday: true }),
       });
       setSettings(res.settings);
-      setSavedMessage(
-        res.reopenedCount
-          ? `Settings saved and ${res.reopenedCount} missed-window stop(s) reopened for today.`
-          : 'Settings saved and enforced immediately on the server.'
-      );
+      const successMsg = res.reopenedCount
+        ? `Settings saved and ${res.reopenedCount} missed-window stop(s) reopened for today.`
+        : 'Settings saved and enforced immediately on the server.';
+      setSavedMessage(successMsg);
+      showToast(successMsg, 'success');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save settings');
+      const errMsg = err instanceof Error ? err.message : 'Failed to save settings';
+      setError(errMsg);
+      showToast(errMsg, 'error');
     } finally {
       setSaving(false);
     }
@@ -58,13 +62,15 @@ export function SettingsPage() {
         body: JSON.stringify(preset),
       });
       setSettings(res.settings);
-      setSavedMessage(
-        res.reopenedCount
-          ? `${msg} Reopened ${res.reopenedCount} stop(s) for riders.`
-          : msg
-      );
+      const finalMsg = res.reopenedCount
+        ? `${msg} Reopened ${res.reopenedCount} stop(s) for riders.`
+        : msg;
+      setSavedMessage(finalMsg);
+      showToast(finalMsg, 'success');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to apply preset');
+      const errMsg = err instanceof Error ? err.message : 'Failed to apply preset';
+      setError(errMsg);
+      showToast(errMsg, 'error');
     } finally {
       setSaving(false);
     }

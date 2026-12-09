@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Search, Wallet, Flame } from 'lucide-react';
+import { useToast } from '../components/Toast';
 import { apiFetch, formatINR } from '../lib/api';
 
 interface Customer {
@@ -21,6 +22,7 @@ interface Customer {
 }
 
 export function CustomersPage() {
+  const { showToast } = useToast();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -67,11 +69,17 @@ export function CustomersPage() {
           reason,
         }),
       });
+      showToast(
+        `${direction === 'CREDIT' ? 'Credited' : 'Debited'} ₹${amountRupees} for ${selected.name}.`,
+        'success'
+      );
       setSelected(null);
       setReason('');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Adjustment failed');
+      const msg = err instanceof Error ? err.message : 'Adjustment failed';
+      setError(msg);
+      showToast(msg, 'error');
     } finally {
       setSaving(false);
     }

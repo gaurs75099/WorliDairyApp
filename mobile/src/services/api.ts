@@ -72,14 +72,29 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${baseUrl}${path}`, {
-    ...options,
-    headers,
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+
+  let res: Response;
+  try {
+    res = await fetch(`${baseUrl}${path}`, {
+      ...options,
+      headers,
+      signal: options.signal ?? controller.signal,
+    });
+  } catch (err) {
+    clearTimeout(timer);
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Server took too long to respond. Please try again.');
+    }
+    throw new Error('Unable to connect to server. Please check your network.');
+  } finally {
+    clearTimeout(timer);
+  }
 
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(json.error || `HTTP ${res.status}`) as Error & {
+    const err = new Error(json.error || `Server error (${res.status})`) as Error & {
       status?: number;
       payload?: unknown;
     };

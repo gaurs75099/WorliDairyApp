@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Download, Lock, Unlock, RefreshCw, PackageCheck } from 'lucide-react';
+import { useToast } from '../components/Toast';
 import { apiFetch, downloadDemandCsv, formatINR } from '../lib/api';
 
 interface DemandItem {
@@ -26,6 +27,7 @@ function getDefaultTomorrowIST(): string {
 }
 
 export function DemandPage() {
+  const { showToast } = useToast();
   const [date, setDate] = useState(getDefaultTomorrowIST);
   const [data, setData] = useState<DemandResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -51,6 +53,9 @@ export function DemandPage() {
     setExporting(true);
     try {
       await downloadDemandCsv(date);
+      showToast(`Exported demand CSV for ${date}.`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'CSV export failed', 'error');
     } finally {
       setExporting(false);
     }

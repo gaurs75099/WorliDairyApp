@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
+  ActivityIndicator,
   Linking,
   Modal,
   Platform,
@@ -16,6 +17,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
+import { useLoading } from '../../components/LoadingOverlay';
 import { useToast } from '../../components/Toast';
 import { apiRequest } from '../../services/api';
 import { formatINR, generateIdempotencyKey } from '../../services/format';
@@ -98,10 +100,12 @@ const NOT_DELIVERED_REASONS = [
 export function RiderShell({ user, onLogout }: Props) {
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
+  const { withLoading } = useLoading();
   const [tab, setTab] = useState<'route' | 'load'>('route');
   const [dayMode, setDayMode] = useState<'today' | 'tomorrow'>('today');
   const [stopFilter, setStopFilter] = useState<'PENDING' | 'DELIVERED' | 'NOT_DELIVERED'>('PENDING');
   const [routeData, setRouteData] = useState<RouteResponse | null>(null);
+  const [loadingRoute, setLoadingRoute] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [offlineMode, setOfflineMode] = useState(false);
   const [queue, setQueue] = useState<QueuedRiderAction[]>([]);
@@ -164,6 +168,8 @@ export function RiderShell({ user, onLogout }: Props) {
           'info'
         );
       }
+    } finally {
+      setLoadingRoute(false);
     }
   }, [offlineMode, dayMode, showToast]);
 
@@ -197,17 +203,19 @@ export function RiderShell({ user, onLogout }: Props) {
     if (currentQueue.length === 0) return;
     setSyncing(true);
     try {
-      const res = await flushOfflineQueue();
-      setQueue(res.remaining);
-      const hasError = res.results.some((r) => r.status.startsWith('REJECTED'));
-      const summaryMsg =
-        res.results.length === 1
-          ? res.results[0].message
-          : `Synced ${res.syncedCount} action(s): ${res.results
-              .filter((r) => r.status === 'ACCEPTED')
-              .length} accepted.`;
-      showToast(summaryMsg, hasError ? 'error' : 'success');
-      await loadRoute(true);
+      await withLoading('Syncing offline queue...', async () => {
+        const res = await flushOfflineQueue();
+        setQueue(res.remaining);
+        const hasError = res.results.some((r) => r.status.startsWith('REJECTED'));
+        const summaryMsg =
+          res.results.length === 1
+            ? res.results[0].message
+            : `Synced ${res.syncedCount} action(s): ${res.results
+                .filter((r) => r.status === 'ACCEPTED')
+                .length} accepted.`;
+        showToast(summaryMsg, hasError ? 'error' : 'success');
+        await loadRoute(true);
+      });
     } catch (err) {
       if (!silent) {
         showToast(err instanceof Error ? err.message : 'Sync failed', 'error');
@@ -245,22 +253,27 @@ export function RiderShell({ user, onLogout }: Props) {
     }
 
     try {
-      const res = await apiRequest<{
-        duplicate: boolean;
-        syncResult: string;
-        message: string;
-      }>(`/rider/deliveries/${payload.deliveryId}/action`, {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
-      if (res.syncResult === 'REJECTED_ERROR' || res.syncResult === 'REJECTED_LOCKOUT') {
-        showToast(res.message, 'error');
-      } else if (res.duplicate) {
-        showToast(res.message, 'info');
-      } else {
-        showToast(res.message, 'success');
-      }
-      await loadRoute(true);
+      await withLoading(
+        payload.action === 'DELIVERED' ? 'Confirming delivery & charging wallet...' : 'Updating stop status...',
+        async () => {
+          const res = await apiRequest<{
+            duplicate: boolean;
+            syncResult: string;
+            message: string;
+          }>(`/rider/deliveries/${payload.deliveryId}/action`, {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+          if (res.syncResult === 'REJECTED_ERROR' || res.syncResult === 'REJECTED_LOCKOUT') {
+            showToast(res.message, 'error');
+          } else if (res.duplicate) {
+            showToast(res.message, 'info');
+          } else {
+            showToast(res.message, 'success');
+          }
+          await loadRoute(true);
+        }
+      );
     } catch (err) {
       const status = (err as { status?: number }).status;
       if (status === 403 || status === 400) {
@@ -337,11 +350,17 @@ export function RiderShell({ user, onLogout }: Props) {
     next.splice(targetIdx, 0, moved);
     setRouteData({ ...routeData, stops: next });
     if (!offlineMode) {
-      await apiRequest('/rider/route/reorder', {
-        method: 'PATCH',
-        body: JSON.stringify({ orderedDeliveryIds: next.map((s) => s.id) }),
-      });
-      showToast('Route order updated.', 'success');
+      try {
+        await withLoading('Saving stop order...', async () => {
+          await apiRequest('/rider/route/reorder', {
+            method: 'PATCH',
+            body: JSON.stringify({ orderedDeliveryIds: next.map((s) => s.id) }),
+          });
+          showToast('Route order updated.', 'success');
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to save route order', 'error');
+      }
     }
   }
 
@@ -482,7 +501,12 @@ export function RiderShell({ user, onLogout }: Props) {
         </TouchableOpacity>
       </View>
 
-      {tab === 'load' ? (
+      {loadingRoute && !routeData ? (
+        <View style={styles.loaderBox}>
+          <ActivityIndicator size="large" color="#22C55E" />
+          <Text style={styles.loaderText}>Loading today&apos;s morning route...</Text>
+        </View>
+      ) : tab === 'load' ? (
         <ScrollView
           contentContainerStyle={styles.list}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onPullRefresh} tintColor="#4ADE80" />}
@@ -911,6 +935,8 @@ const styles = StyleSheet.create({
   deliveredMeta: { color: '#86EFAC', fontSize: 12, fontWeight: '700' },
   failedMeta: { color: '#FCA5A5', fontSize: 12, fontWeight: '700' },
   list: { padding: 14, gap: 12, paddingBottom: 40 },
+  loaderBox: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12, paddingVertical: 60 },
+  loaderText: { color: '#94A3B8', fontSize: 13, fontWeight: '700' },
   darkCard: {
     backgroundColor: '#1E293B',
     borderRadius: 16,

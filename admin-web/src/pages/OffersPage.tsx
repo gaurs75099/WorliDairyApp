@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, Tag, Edit3 } from 'lucide-react';
+import { useToast } from '../components/Toast';
 import { apiFetch, formatINR } from '../lib/api';
 
 interface Offer {
@@ -22,6 +23,7 @@ interface Offer {
 }
 
 export function OffersPage() {
+  const { showToast } = useToast();
   const [offers, setOffers] = useState<Offer[]>([]);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
@@ -108,25 +110,34 @@ export function OffersPage() {
           method: 'PATCH',
           body: JSON.stringify(payload),
         });
+        showToast(`Offer ${editing.code} updated.`, 'success');
       } else {
         await apiFetch('/admin/offers', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        showToast(`Offer ${code.toUpperCase()} created.`, 'success');
       }
       setModalOpen(false);
       await load();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save offer', 'error');
     } finally {
       setSaving(false);
     }
   }
 
   async function toggleOffer(o: Offer) {
-    await apiFetch(`/admin/offers/${o.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isActive: !o.isActive }),
-    });
-    await load();
+    try {
+      await apiFetch(`/admin/offers/${o.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: !o.isActive }),
+      });
+      showToast(`Offer ${o.code} turned ${!o.isActive ? 'ON' : 'OFF'}.`, 'info');
+      await load();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to toggle offer', 'error');
+    }
   }
 
   return (

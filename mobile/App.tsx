@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { ErrorBoundary } from './src/components/ErrorBoundary';
+import { LoadingProvider } from './src/components/LoadingOverlay';
 import { ToastProvider, useToast } from './src/components/Toast';
 import { apiRequest, getAuthToken, setAuthToken } from './src/services/api';
 import { AuthUser, LoginScreen } from './src/screens/LoginScreen';
@@ -77,11 +79,15 @@ function AppRoot() {
 
 export default function App() {
   return (
-    <SafeAreaProvider>
-      <ToastProvider>
-        <AppRoot />
-      </ToastProvider>
-    </SafeAreaProvider>
+    <ErrorBoundary>
+      <SafeAreaProvider>
+        <ToastProvider>
+          <LoadingProvider>
+            <AppRoot />
+          </LoadingProvider>
+        </ToastProvider>
+      </SafeAreaProvider>
+    </ErrorBoundary>
   );
 }
 

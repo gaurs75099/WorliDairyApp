@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
   Platform,
   RefreshControl,
@@ -12,6 +13,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
+import { useLoading } from '../../components/LoadingOverlay';
 import { useToast } from '../../components/Toast';
 import { apiRequest } from '../../services/api';
 import { formatINR } from '../../services/format';
@@ -64,7 +66,9 @@ interface Props {
 export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
+  const { withLoading } = useLoading();
   const [data, setData] = useState<WalletPayload | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [amountRupees, setAmountRupees] = useState('2000');
   const [selectedOfferCode, setSelectedOfferCode] = useState<string>('BONUS100');
   const [checkoutOrder, setCheckoutOrder] = useState<CheckoutOrder | null>(null);
@@ -85,18 +89,26 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
     };
   } | null>(null);
 
-  async function load() {
-    const [wRes, stRes] = await Promise.all([
-      apiRequest<WalletPayload>('/wallet'),
-      apiRequest<typeof statementSummary>('/consumer/statement'),
-    ]);
-    setData(wRes);
-    setStatementSummary(stRes);
+  async function load(silent = false) {
+    try {
+      const [wRes, stRes] = await Promise.all([
+        apiRequest<WalletPayload>('/wallet'),
+        apiRequest<typeof statementSummary>('/consumer/statement'),
+      ]);
+      setData(wRes);
+      setStatementSummary(stRes);
+    } catch (err) {
+      if (!silent) {
+        showToast(err instanceof Error ? err.message : 'Unable to load wallet', 'error');
+      }
+    } finally {
+      setInitialLoading(false);
+    }
   }
 
   useEffect(() => {
-    load();
-    const timer = setInterval(load, 8000);
+    load(false);
+    const timer = setInterval(() => load(true), 8000);
     return () => clearInterval(timer);
   }, []);
 
@@ -170,18 +182,20 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
     }
     setCreating(true);
     try {
-      const order = await apiRequest<CheckoutOrder>('/wallet/razorpay/create-order', {
-        method: 'POST',
-        body: JSON.stringify({
-          amountPaise,
-          offerCode: previewOffer?.code,
-        }),
+      await withLoading('Creating Razorpay order...', async () => {
+        const order = await apiRequest<CheckoutOrder>('/wallet/razorpay/create-order', {
+          method: 'POST',
+          body: JSON.stringify({
+            amountPaise,
+            offerCode: previewOffer?.code,
+          }),
+        });
+        if (Platform.OS === 'web' && !order.mockMode) {
+          await openWebRazorpayCheckout(order);
+        } else {
+          setCheckoutOrder(order);
+        }
       });
-      if (Platform.OS === 'web' && !order.mockMode) {
-        await openWebRazorpayCheckout(order);
-      } else {
-        setCheckoutOrder(order);
-      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to start Razorpay', 'error');
     } finally {
@@ -191,24 +205,26 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
 
   async function verifyPayment(orderId: string, paymentId: string, signature: string) {
     try {
-      const res = await apiRequest<{ walletBalancePaise: number; message?: string }>(
-        '/wallet/razorpay/verify',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            razorpayOrderId: orderId,
-            razorpayPaymentId: paymentId,
-            razorpaySignature: signature,
-          }),
-        }
-      );
-      setCheckoutOrder(null);
-      showToast(
-        res.message || `Wallet recharged! New balance: ${formatINR(res.walletBalancePaise)}`,
-        'success'
-      );
-      await load();
-      onBalanceChanged();
+      await withLoading('Verifying payment & updating wallet...', async () => {
+        const res = await apiRequest<{ walletBalancePaise: number; message?: string }>(
+          '/wallet/razorpay/verify',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              razorpayOrderId: orderId,
+              razorpayPaymentId: paymentId,
+              razorpaySignature: signature,
+            }),
+          }
+        );
+        setCheckoutOrder(null);
+        showToast(
+          res.message || `Wallet recharged! New balance: ${formatINR(res.walletBalancePaise)}`,
+          'success'
+        );
+        await load(true);
+        onBalanceChanged();
+      });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Payment verification failed', 'error');
     }
@@ -242,6 +258,15 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
         </script>
       </body></html>`
     : '';
+
+  if (initialLoading && !data) {
+    return (
+      <View style={styles.loaderBox}>
+        <ActivityIndicator size="large" color="#1B6B3A" />
+        <Text style={styles.loaderText}>Loading wallet &amp; ledger...</Text>
+      </View>
+    );
+  }
 
   return (
     <ScrollView
@@ -514,6 +539,8 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
 
 const styles = StyleSheet.create({
   container: { padding: 16, gap: 14, paddingBottom: 36 },
+  loaderBox: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingVertical: 60, gap: 10 },
+  loaderText: { fontSize: 13, color: '#64748B', fontWeight: '600' },
   balanceCard: { backgroundColor: '#1B6B3A', borderRadius: 18, padding: 20 },
   balanceLabel: { fontSize: 11, fontWeight: '800', color: '#A7F3D0' },
   balanceValue: { fontSize: 32, fontWeight: '900', color: '#FFFFFF', marginTop: 4 },

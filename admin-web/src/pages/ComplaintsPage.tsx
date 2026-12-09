@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, IndianRupee } from 'lucide-react';
+import { useToast } from '../components/Toast';
 import { apiFetch, formatINR } from '../lib/api';
 
 interface Complaint {
@@ -15,6 +16,7 @@ interface Complaint {
 }
 
 export function ComplaintsPage() {
+  const { showToast } = useToast();
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [loading, setLoading] = useState(true);
   const [resolving, setResolving] = useState<Complaint | null>(null);
@@ -49,8 +51,16 @@ export function ComplaintsPage() {
           adminNote,
         }),
       });
+      showToast(
+        Number(refundRupees) > 0
+          ? `Complaint resolved & ₹${refundRupees} refunded to ${resolving.user.name}'s wallet.`
+          : `Complaint resolved for ${resolving.user.name}.`,
+        'success'
+      );
       setResolving(null);
       await load();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to resolve complaint', 'error');
     } finally {
       setSaving(false);
     }
