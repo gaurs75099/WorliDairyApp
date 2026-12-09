@@ -31,18 +31,20 @@ export function DemandPage() {
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
 
-  async function load(targetDate = date) {
-    setLoading(true);
+  async function load(targetDate = date, silent = false) {
+    if (!silent) setLoading(true);
     try {
       const res = await apiFetch<DemandResponse>(`/admin/demand?date=${encodeURIComponent(targetDate)}`);
       setData(res);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
 
   useEffect(() => {
-    load(date);
+    load(date, false);
+    const timer = setInterval(() => load(date, true), 10000);
+    return () => clearInterval(timer);
   }, [date]);
 
   async function handleExport() {

@@ -4,6 +4,7 @@ import {
   Linking,
   Modal,
   Platform,
+  RefreshControl,
   ScrollView,
   StatusBar as RNStatusBar,
   StyleSheet,
@@ -17,7 +18,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import { useToast } from '../../components/Toast';
 import { apiRequest } from '../../services/api';
-import { generateIdempotencyKey } from '../../services/format';
+import { formatINR, generateIdempotencyKey } from '../../services/format';
 import {
   enqueueOfflineAction,
   flushOfflineQueue,
@@ -32,6 +33,13 @@ interface Stop {
   routeOrder: number;
   status: 'PENDING' | 'DELIVERED' | 'NOT_DELIVERED';
   notDeliveredReason: string | null;
+  totalAmountPaise?: number;
+  charged?: boolean;
+  deliveredAt?: string | null;
+  bottlesCollected?: number;
+  proofLat?: number | null;
+  proofLng?: number | null;
+  proofPhotoUrl?: string | null;
   customer: {
     id: string;
     name: string;
@@ -92,7 +100,9 @@ export function RiderShell({ user, onLogout }: Props) {
   const { showToast } = useToast();
   const [tab, setTab] = useState<'route' | 'load'>('route');
   const [dayMode, setDayMode] = useState<'today' | 'tomorrow'>('today');
+  const [stopFilter, setStopFilter] = useState<'PENDING' | 'DELIVERED' | 'NOT_DELIVERED'>('PENDING');
   const [routeData, setRouteData] = useState<RouteResponse | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [offlineMode, setOfflineMode] = useState(false);
   const [queue, setQueue] = useState<QueuedRiderAction[]>([]);
   const [syncing, setSyncing] = useState(false);
@@ -107,7 +117,7 @@ export function RiderShell({ user, onLogout }: Props) {
   // Not delivered modal
   const [failStop, setFailStop] = useState<Stop | null>(null);
 
-  const loadRoute = useCallback(async () => {
+  const loadRoute = useCallback(async (silent = false) => {
     const q = await getOfflineQueue();
     setQueue(q);
     if (offlineMode) {
@@ -133,20 +143,37 @@ export function RiderShell({ user, onLogout }: Props) {
         await AsyncStorage.setItem(CACHED_ROUTE_KEY, JSON.stringify(res));
       }
     } catch (err) {
-      const cached = await AsyncStorage.getItem(CACHED_ROUTE_KEY);
-      if (cached) {
-        setRouteData(JSON.parse(cached));
+      if (!silent) {
+        const cached = await AsyncStorage.getItem(CACHED_ROUTE_KEY);
+        if (cached) {
+          setRouteData(JSON.parse(cached));
+        }
+        showToast(
+          err instanceof Error ? `${err.message} (showing cached route)` : 'Offline route loaded',
+          'info'
+        );
       }
-      showToast(
-        err instanceof Error ? `${err.message} (showing cached route)` : 'Offline route loaded',
-        'info'
-      );
     }
   }, [offlineMode, dayMode, showToast]);
 
   useEffect(() => {
     loadRoute();
   }, [loadRoute]);
+
+  // Real-time auto-sync every 8 seconds when online & idle
+  useEffect(() => {
+    if (offlineMode || deliverStop || failStop) return undefined;
+    const timer = setInterval(() => {
+      loadRoute(true);
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [offlineMode, deliverStop, failStop, loadRoute]);
+
+  async function onPullRefresh() {
+    setRefreshing(true);
+    await loadRoute(false);
+    setRefreshing(false);
+  }
 
   const handleSyncQueue = useCallback(async (silent = false) => {
     if (offlineMode) {
@@ -161,8 +188,15 @@ export function RiderShell({ user, onLogout }: Props) {
     try {
       const res = await flushOfflineQueue();
       setQueue(res.remaining);
-      showToast(`Synced ${res.syncedCount} queued offline action(s).`, 'success');
-      await loadRoute();
+      const hasError = res.results.some((r) => r.status.startsWith('REJECTED'));
+      const summaryMsg =
+        res.results.length === 1
+          ? res.results[0].message
+          : `Synced ${res.syncedCount} action(s): ${res.results
+              .filter((r) => r.status === 'ACCEPTED')
+              .length} accepted.`;
+      showToast(summaryMsg, hasError ? 'error' : 'success');
+      await loadRoute(true);
     } catch (err) {
       if (!silent) {
         showToast(err instanceof Error ? err.message : 'Sync failed', 'error');
@@ -200,22 +234,27 @@ export function RiderShell({ user, onLogout }: Props) {
     }
 
     try {
-      await apiRequest(`/rider/deliveries/${payload.deliveryId}/action`, {
+      const res = await apiRequest<{
+        duplicate: boolean;
+        syncResult: string;
+        message: string;
+      }>(`/rider/deliveries/${payload.deliveryId}/action`, {
         method: 'POST',
         body: JSON.stringify(payload),
       });
-      showToast(
-        payload.action === 'DELIVERED'
-          ? 'Stop marked Delivered & wallet charged.'
-          : 'Stop marked Not Delivered (customer not charged).',
-        'success'
-      );
-      await loadRoute();
+      if (res.syncResult === 'REJECTED_ERROR' || res.syncResult === 'REJECTED_LOCKOUT') {
+        showToast(res.message, 'error');
+      } else if (res.duplicate) {
+        showToast(res.message, 'info');
+      } else {
+        showToast(res.message, 'success');
+      }
+      await loadRoute(true);
     } catch (err) {
       const status = (err as { status?: number }).status;
       if (status === 403 || status === 400) {
         showToast(err instanceof Error ? err.message : 'Action rejected by server', 'error');
-        await loadRoute();
+        await loadRoute(true);
         return;
       }
       // Network failure -> queue offline cleanly
@@ -296,6 +335,28 @@ export function RiderShell({ user, onLogout }: Props) {
   }
 
   const queuedByDeliveryId = new Map(queue.map((q) => [q.deliveryId, q]));
+  const allStops = routeData?.stops ?? [];
+  const pendingStops = allStops.filter(
+    (s) => s.status === 'PENDING' || queuedByDeliveryId.has(s.id)
+  );
+  const deliveredStops = allStops.filter(
+    (s) => s.status === 'DELIVERED' && !queuedByDeliveryId.has(s.id)
+  );
+  const notDeliveredStops = allStops.filter(
+    (s) => s.status === 'NOT_DELIVERED' && !queuedByDeliveryId.has(s.id)
+  );
+  const visibleStops =
+    stopFilter === 'PENDING'
+      ? pendingStops
+      : stopFilter === 'DELIVERED'
+      ? deliveredStops
+      : notDeliveredStops;
+
+  const totalStopsCount = allStops.length;
+  const completedCount = deliveredStops.length + notDeliveredStops.length;
+  const progressPct =
+    totalStopsCount > 0 ? Math.round((completedCount / totalStopsCount) * 100) : 0;
+
   const headerTopPadding =
     Math.max(insets.top, Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 24) : 10) + 10;
 
@@ -397,7 +458,7 @@ export function RiderShell({ user, onLogout }: Props) {
           onPress={() => setTab('route')}
         >
           <Text style={[styles.tabText, tab === 'route' && styles.tabTextActive]}>
-            Today&apos;s Route ({routeData?.summary.pendingCount ?? 0} open)
+            Route Stops ({pendingStops.length} pending)
           </Text>
         </TouchableOpacity>
         <TouchableOpacity
@@ -411,112 +472,198 @@ export function RiderShell({ user, onLogout }: Props) {
       </View>
 
       {tab === 'load' ? (
-        <ScrollView contentContainerStyle={styles.list}>
+        <ScrollView
+          contentContainerStyle={styles.list}
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onPullRefresh} tintColor="#4ADE80" />}
+        >
           <View style={styles.darkCard}>
             <Text style={styles.cardTitle}>Pick Up from Dairy Hub</Text>
-            {routeData?.loadSummary.map((item) => (
-              <View key={item.productId} style={styles.loadRow}>
-                <Text style={styles.loadName}>
-                  {item.productName} ({item.productUnit})
-                </Text>
-                <Text style={styles.loadQty}>{item.totalQuantity} units</Text>
-              </View>
-            ))}
+            {routeData?.loadSummary.length === 0 ? (
+              <Text style={styles.address}>No items scheduled for this shift.</Text>
+            ) : (
+              routeData?.loadSummary.map((item) => (
+                <View key={item.productId} style={styles.loadRow}>
+                  <Text style={styles.loadName}>
+                    {item.productName} ({item.productUnit})
+                  </Text>
+                  <Text style={styles.loadQty}>{item.totalQuantity} units</Text>
+                </View>
+              ))
+            )}
           </View>
         </ScrollView>
       ) : (
-        <ScrollView contentContainerStyle={styles.list}>
-          {routeData?.stops.map((stop, idx) => {
-            const queued = queuedByDeliveryId.get(stop.id);
-            const effectiveStatus = queued ? `QUEUED (${queued.action})` : stop.status;
-            const isOpen = stop.status === 'PENDING' && !queued && !routeData.isPreview;
-
-            return (
-              <View key={stop.id} style={styles.darkCard}>
-                <View style={styles.rowBetween}>
-                  <Text style={styles.stopTitle}>
-                    #{idx + 1} · {stop.customer.name}
-                  </Text>
-                  <View style={styles.reorderBtns}>
-                    <TouchableOpacity onPress={() => moveStop(idx, -1)} style={styles.miniBtn}>
-                      <Text style={styles.miniBtnText}>▲</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity onPress={() => moveStop(idx, 1)} style={styles.miniBtn}>
-                      <Text style={styles.miniBtnText}>▼</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-
-                <Text style={styles.address}>{stop.customer.address}</Text>
-                {stop.customer.deliveryInstructions && (
-                  <Text style={styles.instr}>
-                    📝 {stop.customer.deliveryInstructions}
-                  </Text>
-                )}
-
-                <View style={styles.itemsBox}>
-                  {stop.items.map((i) => (
-                    <Text key={i.id} style={styles.itemText}>
-                      • {i.quantity}× {i.productName} ({i.productUnit})
-                    </Text>
-                  ))}
-                  {stop.customer.emptyBottlesDue > 0 && (
-                    <Text style={styles.bottleText}>
-                      🍾 Collect up to {stop.customer.emptyBottlesDue} empty bottle(s)
-                    </Text>
-                  )}
-                </View>
-
-                <View style={styles.rowBetween}>
-                  <Text
-                    style={[
-                      styles.statusBadge,
-                      effectiveStatus.includes('DELIVERED') && !effectiveStatus.includes('NOT')
-                        ? styles.statusGreen
-                        : effectiveStatus.includes('NOT')
-                        ? styles.statusRed
-                        : styles.statusAmber,
-                    ]}
-                  >
-                    {effectiveStatus}
-                    {stop.notDeliveredReason ? ` (${stop.notDeliveredReason})` : ''}
-                  </Text>
-
-                  <TouchableOpacity onPress={() => openMaps(stop)} style={styles.navBtn}>
-                    <Text style={styles.navBtnText}>📍 Navigate</Text>
-                  </TouchableOpacity>
-                </View>
-
-                {isOpen && (
-                  <View style={styles.actionRow}>
-                    <TouchableOpacity
-                      disabled={routeData.isLockedOut}
-                      style={[
-                        styles.deliverBtn,
-                        routeData.isLockedOut && styles.disabledBtn,
-                      ]}
-                      onPress={() => {
-                        setDeliverStop(stop);
-                        setProofPhoto(null);
-                        setGpsCoords(null);
-                        setBottlesCollected(0);
-                        captureGps(stop);
-                      }}
-                    >
-                      <Text style={styles.deliverBtnText}>✓ Mark Delivered</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.failBtn}
-                      onPress={() => setFailStop(stop)}
-                    >
-                      <Text style={styles.failBtnText}>✕ Not Delivered</Text>
-                    </TouchableOpacity>
-                  </View>
-                )}
+        <>
+          {/* Live Shift Progress + Pending / Delivered / Not Delivered Buckets */}
+          {!routeData?.isPreview && (
+            <View style={styles.bucketWrap}>
+              <View style={styles.progressHeader}>
+                <Text style={styles.progressLabel}>
+                  Shift Progress: {completedCount}/{totalStopsCount} handled ({progressPct}%)
+                </Text>
               </View>
-            );
-          })}
-        </ScrollView>
+              <View style={styles.progressTrack}>
+                <View style={[styles.progressFill, { width: `${progressPct}%` }]} />
+              </View>
+
+              <View style={styles.bucketRow}>
+                {(
+                  [
+                    { key: 'PENDING', label: `Pending (${pendingStops.length})`, activeBg: '#0284C7' },
+                    { key: 'DELIVERED', label: `Delivered (${deliveredStops.length})`, activeBg: '#16A34A' },
+                    { key: 'NOT_DELIVERED', label: `Failed (${notDeliveredStops.length})`, activeBg: '#DC2626' },
+                  ] as const
+                ).map((b) => {
+                  const active = stopFilter === b.key;
+                  return (
+                    <TouchableOpacity
+                      key={b.key}
+                      onPress={() => setStopFilter(b.key)}
+                      style={[
+                        styles.bucketPill,
+                        active && { backgroundColor: b.activeBg, borderColor: b.activeBg },
+                      ]}
+                    >
+                      <Text style={[styles.bucketText, active && styles.bucketTextActive]}>
+                        {b.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+
+          <ScrollView
+            contentContainerStyle={styles.list}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onPullRefresh} tintColor="#4ADE80" />}
+          >
+            {(routeData?.isPreview ? allStops : visibleStops).length === 0 ? (
+              <View style={styles.emptyBucketCard}>
+                <Text style={styles.emptyBucketTitle}>
+                  {routeData?.isPreview
+                    ? 'No stops scheduled for tomorrow yet'
+                    : stopFilter === 'PENDING'
+                    ? '🎉 All stops completed for today!'
+                    : stopFilter === 'DELIVERED'
+                    ? 'No delivered stops yet'
+                    : 'No failed deliveries'}
+                </Text>
+                <Text style={styles.emptyBucketSub}>
+                  {stopFilter === 'PENDING' && !routeData?.isPreview
+                    ? 'Switch to Delivered or Failed tabs above to review completed stops.'
+                    : 'Pull down to refresh anytime.'}
+                </Text>
+              </View>
+            ) : (
+              (routeData?.isPreview ? allStops : visibleStops).map((stop, idx) => {
+                const queued = queuedByDeliveryId.get(stop.id);
+                const effectiveStatus = queued ? `QUEUED (${queued.action})` : stop.status;
+                const isOpen = stop.status === 'PENDING' && !queued && !routeData?.isPreview;
+
+                return (
+                  <View key={stop.id} style={styles.darkCard}>
+                    <View style={styles.rowBetween}>
+                      <Text style={styles.stopTitle}>
+                        #{stop.routeOrder || idx + 1} · {stop.customer.name}
+                      </Text>
+                      {isOpen && (
+                        <View style={styles.reorderBtns}>
+                          <TouchableOpacity onPress={() => moveStop(idx, -1)} style={styles.miniBtn}>
+                            <Text style={styles.miniBtnText}>▲</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity onPress={() => moveStop(idx, 1)} style={styles.miniBtn}>
+                            <Text style={styles.miniBtnText}>▼</Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                    </View>
+
+                    <Text style={styles.address}>{stop.customer.address}</Text>
+                    {stop.customer.deliveryInstructions && (
+                      <Text style={styles.instr}>
+                        📝 {stop.customer.deliveryInstructions}
+                      </Text>
+                    )}
+
+                    <View style={styles.itemsBox}>
+                      {stop.items.map((i) => (
+                        <Text key={i.id} style={styles.itemText}>
+                          • {i.quantity}× {i.productName} ({i.productUnit})
+                        </Text>
+                      ))}
+                      {stop.customer.emptyBottlesDue > 0 && (
+                        <Text style={styles.bottleText}>
+                          🍾 Collect up to {stop.customer.emptyBottlesDue} empty bottle(s)
+                        </Text>
+                      )}
+                    </View>
+
+                    {stop.status === 'DELIVERED' && (
+                      <Text style={styles.deliveredMeta}>
+                        ✓ Wallet charged {formatINR(stop.totalAmountPaise ?? 0)}
+                        {stop.bottlesCollected ? ` · ${stop.bottlesCollected} bottle(s) collected` : ''}
+                        {stop.proofPhotoUrl ? ' · 📷 Photo proof' : stop.proofLat ? ' · 📍 GPS proof' : ''}
+                      </Text>
+                    )}
+
+                    {stop.status === 'NOT_DELIVERED' && (
+                      <Text style={styles.failedMeta}>
+                        Reason: {stop.notDeliveredReason || 'not specified'} · ₹0 charged
+                      </Text>
+                    )}
+
+                    <View style={styles.rowBetween}>
+                      <Text
+                        style={[
+                          styles.statusBadge,
+                          effectiveStatus.includes('DELIVERED') && !effectiveStatus.includes('NOT')
+                            ? styles.statusGreen
+                            : effectiveStatus.includes('NOT')
+                            ? styles.statusRed
+                            : styles.statusAmber,
+                        ]}
+                      >
+                        {effectiveStatus}
+                      </Text>
+
+                      <TouchableOpacity onPress={() => openMaps(stop)} style={styles.navBtn}>
+                        <Text style={styles.navBtnText}>📍 Navigate</Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    {isOpen && (
+                      <View style={styles.actionRow}>
+                        <TouchableOpacity
+                          disabled={routeData?.isLockedOut}
+                          style={[
+                            styles.deliverBtn,
+                            routeData?.isLockedOut && styles.disabledBtn,
+                          ]}
+                          onPress={() => {
+                            setDeliverStop(stop);
+                            setProofPhoto(null);
+                            setGpsCoords(null);
+                            setBottlesCollected(0);
+                            captureGps(stop);
+                          }}
+                        >
+                          <Text style={styles.deliverBtnText}>✓ Mark Delivered</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.failBtn}
+                          onPress={() => setFailStop(stop)}
+                        >
+                          <Text style={styles.failBtnText}>✕ Not Delivered</Text>
+                        </TouchableOpacity>
+                      </View>
+                    )}
+                  </View>
+                );
+              })
+            )}
+          </ScrollView>
+        </>
       )}
 
       {/* Proof of Delivery Modal */}
@@ -722,6 +869,36 @@ const styles = StyleSheet.create({
   tabBtnActive: { backgroundColor: '#22C55E' },
   tabText: { color: '#94A3B8', fontWeight: '800', fontSize: 13 },
   tabTextActive: { color: '#0F172A' },
+  bucketWrap: { paddingHorizontal: 14, paddingBottom: 8, gap: 8 },
+  progressHeader: { flexDirection: 'row', justifyContent: 'space-between' },
+  progressLabel: { color: '#CBD5E1', fontSize: 12, fontWeight: '700' },
+  progressTrack: { height: 7, borderRadius: 99, backgroundColor: '#1E293B', overflow: 'hidden' },
+  progressFill: { height: '100%', backgroundColor: '#22C55E', borderRadius: 99 },
+  bucketRow: { flexDirection: 'row', gap: 8 },
+  bucketPill: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: '#1E293B',
+    borderWidth: 1,
+    borderColor: '#334155',
+    alignItems: 'center',
+  },
+  bucketText: { color: '#94A3B8', fontSize: 11, fontWeight: '800' },
+  bucketTextActive: { color: '#FFFFFF' },
+  emptyBucketCard: {
+    backgroundColor: '#1E293B',
+    borderRadius: 16,
+    padding: 24,
+    borderWidth: 1,
+    borderColor: '#334155',
+    alignItems: 'center',
+    gap: 6,
+  },
+  emptyBucketTitle: { color: '#F8FAFC', fontSize: 15, fontWeight: '800', textAlign: 'center' },
+  emptyBucketSub: { color: '#94A3B8', fontSize: 12, textAlign: 'center' },
+  deliveredMeta: { color: '#86EFAC', fontSize: 12, fontWeight: '700' },
+  failedMeta: { color: '#FCA5A5', fontSize: 12, fontWeight: '700' },
   list: { padding: 14, gap: 12, paddingBottom: 40 },
   darkCard: {
     backgroundColor: '#1E293B',

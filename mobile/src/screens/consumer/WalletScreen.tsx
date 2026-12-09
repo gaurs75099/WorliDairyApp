@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Modal,
   Platform,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -70,6 +71,7 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
   const [payMethod, setPayMethod] = useState<'UPI' | 'CARD'>('UPI');
   const [upiId, setUpiId] = useState('success@razorpay');
   const [creating, setCreating] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   const [statementSummary, setStatementSummary] = useState<{
     month: string;
@@ -94,7 +96,15 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
 
   useEffect(() => {
     load();
+    const timer = setInterval(load, 8000);
+    return () => clearInterval(timer);
   }, []);
+
+  async function onPullRefresh() {
+    setRefreshing(true);
+    await load();
+    setRefreshing(false);
+  }
 
   const amountPaise = Math.round(Number(amountRupees || 0) * 100);
   const eligibleRechargeOffers =
@@ -181,17 +191,20 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
 
   async function verifyPayment(orderId: string, paymentId: string, signature: string) {
     try {
-      const res = await apiRequest<{ walletBalancePaise: number }>('/wallet/razorpay/verify', {
-        method: 'POST',
-        body: JSON.stringify({
-          razorpayOrderId: orderId,
-          razorpayPaymentId: paymentId,
-          razorpaySignature: signature,
-        }),
-      });
+      const res = await apiRequest<{ walletBalancePaise: number; message?: string }>(
+        '/wallet/razorpay/verify',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            razorpayOrderId: orderId,
+            razorpayPaymentId: paymentId,
+            razorpaySignature: signature,
+          }),
+        }
+      );
       setCheckoutOrder(null);
       showToast(
-        `Wallet recharged! New balance: ${formatINR(res.walletBalancePaise)}`,
+        res.message || `Wallet recharged! New balance: ${formatINR(res.walletBalancePaise)}`,
         'success'
       );
       await load();
@@ -231,7 +244,10 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
     : '';
 
   return (
-    <ScrollView contentContainerStyle={styles.container}>
+    <ScrollView
+      contentContainerStyle={styles.container}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onPullRefresh} tintColor="#1B6B3A" />}
+    >
       {/* Balance Card */}
       <View style={styles.balanceCard}>
         <Text style={styles.balanceLabel}>PREPAID WALLET BALANCE</Text>

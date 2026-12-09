@@ -129,7 +129,13 @@ consumerRouter.post('/consumer/subscriptions', authenticate, requireRole('CONSUM
     .safeParse(req.body);
 
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid subscription payload', details: parsed.error.flatten() });
+    const firstIssue = parsed.error.issues[0];
+    res.status(400).json({
+      error: firstIssue
+        ? `Invalid ${firstIssue.path.join('.') || 'input'}: ${firstIssue.message}`
+        : 'Invalid subscription payload',
+      details: parsed.error.flatten(),
+    });
     return;
   }
 
@@ -176,7 +182,11 @@ consumerRouter.post('/consumer/subscriptions', authenticate, requireRole('CONSUM
   await syncCustomerDeliveryForDate(req.authUser!.id, cutoffStatus.tomorrowIST);
   await syncCustomerDeliveryForDate(req.authUser!.id, cutoffStatus.dayAfterTomorrowIST);
 
-  res.status(201).json({ subscription: sub, cutoffStatus });
+  res.status(201).json({
+    subscription: sub,
+    cutoffStatus,
+    message: `Subscribed to ${sub.quantity}× ${sub.product.name} (${sub.frequency.toLowerCase().replace('_', ' ')}) starting ${sub.startDate}.`,
+  });
 });
 
 // Update subscription: pause vacation range, resume, or change quantity
@@ -353,6 +363,10 @@ consumerRouter.post('/consumer/subscriptions/:id/skip', authenticate, requireRol
     deliveryDate: targetDate,
     delivery: syncedDelivery,
     cutoffStatus,
+    message:
+      parsed.data.action === 'UNSKIP'
+        ? `Resumed delivery for ${targetDate}. Added back to rider route & dairy demand sheet.`
+        : `Skipped delivery for ${targetDate}. Removed from rider route & dairy demand sheet.`,
   });
 });
 
@@ -685,7 +699,10 @@ consumerRouter.post('/consumer/complaints', authenticate, requireRole('CONSUMER'
     },
   });
 
-  res.status(201).json({ complaint });
+  res.status(201).json({
+    complaint,
+    message: 'Complaint submitted! Our ops team will inspect and issue a wallet refund if applicable.',
+  });
 });
 
 // Wallet & Razorpay
@@ -749,7 +766,12 @@ consumerRouter.post(
 
     try {
       const result = await verifyAndCreditRazorpayPayment(parsed.data);
-      res.json(result);
+      res.json({
+        ...result,
+        message: result.alreadyProcessed
+          ? 'Payment was already verified earlier — wallet balance is up to date.'
+          : `Wallet recharged! Updated balance: ₹${(result.walletBalancePaise / 100).toFixed(2)}.`,
+      });
     } catch (err) {
       if (err instanceof RazorpayVerificationError) {
         res.status(400).json({ error: err.message });

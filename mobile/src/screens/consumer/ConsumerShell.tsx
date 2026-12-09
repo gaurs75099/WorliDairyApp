@@ -30,40 +30,57 @@ export function ConsumerShell({ user, onLogout }: Props) {
   const [tab, setTab] = useState<ConsumerTab>('home');
   const [homeData, setHomeData] = useState<HomeData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
-  const loadHome = useCallback(async () => {
+  const loadHome = useCallback(async (silent = false) => {
     try {
       const res = await apiRequest<HomeData>('/consumer/home');
       setHomeData(res);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to reach backend', 'error');
+      if (!silent) {
+        showToast(err instanceof Error ? err.message : 'Unable to reach backend', 'error');
+      }
     } finally {
       setLoading(false);
     }
   }, [showToast]);
 
   useEffect(() => {
-    loadHome();
+    loadHome(false);
   }, [loadHome]);
+
+  // Real-time auto-sync every 8 seconds and whenever switching tabs
+  useEffect(() => {
+    const timer = setInterval(() => {
+      loadHome(true);
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [loadHome]);
+
+  async function handlePullRefresh() {
+    setRefreshing(true);
+    await loadHome(false);
+    setRefreshing(false);
+  }
 
   async function handleSkipDate(subscriptionId: string, targetDate: string) {
     if (!homeData) return;
-    const isDayAfter = homeData.cutoffStatus.isAfterCutoff;
     try {
-      await apiRequest(`/consumer/subscriptions/${subscriptionId}/skip`, {
-        method: 'POST',
-        body: JSON.stringify({
-          deliveryDate: targetDate,
-          action: 'SKIP',
-        }),
-      });
+      const res = await apiRequest<{ message?: string }>(
+        `/consumer/subscriptions/${subscriptionId}/skip`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            deliveryDate: targetDate,
+            action: 'SKIP',
+          }),
+        }
+      );
       showToast(
-        isDayAfter
-          ? `After ${homeData.cutoffStatus.cutoffTime} IST cutoff — skipped ${targetDate} (day after tomorrow).`
-          : 'Tomorrow skipped! Removed from rider route & demand sheet.',
+        res.message || `Skipped delivery for ${targetDate}.`,
         'success'
       );
-      await loadHome();
+      await loadHome(true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Cannot skip delivery', 'error');
     }
@@ -107,8 +124,12 @@ export function ConsumerShell({ user, onLogout }: Props) {
             {tab === 'home' && (
               <ConsumerHomeScreen
                 data={homeData}
-                onRefresh={loadHome}
-                onNavigateTab={setTab}
+                refreshing={refreshing}
+                onRefresh={handlePullRefresh}
+                onNavigateTab={(nextTab) => {
+                  setTab(nextTab);
+                  loadHome(true);
+                }}
                 onSkipDate={handleSkipDate}
               />
             )}
@@ -118,17 +139,17 @@ export function ConsumerShell({ user, onLogout }: Props) {
                 isAfterCutoff={homeData.cutoffStatus.isAfterCutoff}
                 cutoffTime={homeData.cutoffStatus.cutoffTime}
                 hasMilk1Offer={hasMilk1Offer}
-                onActionCompleted={loadHome}
+                onActionCompleted={() => loadHome(true)}
               />
             )}
             {tab === 'schedule' && (
-              <ScheduleScreen homeData={homeData} onRefresh={loadHome} />
+              <ScheduleScreen homeData={homeData} onRefresh={() => loadHome(true)} />
             )}
             {tab === 'wallet' && (
               <WalletScreen
                 userPhone={user.phone}
                 userName={user.name}
-                onBalanceChanged={loadHome}
+                onBalanceChanged={() => loadHome(true)}
               />
             )}
           </>
@@ -150,7 +171,10 @@ export function ConsumerShell({ user, onLogout }: Props) {
             <TouchableOpacity
               key={item.key}
               style={styles.tabBtn}
-              onPress={() => setTab(item.key)}
+              onPress={() => {
+                setTab(item.key);
+                loadHome(true);
+              }}
             >
               <Text style={styles.tabIcon}>{item.icon}</Text>
               <Text style={[styles.tabLabel, active && styles.tabLabelActive]}>

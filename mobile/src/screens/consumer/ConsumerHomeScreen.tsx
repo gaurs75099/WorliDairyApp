@@ -1,5 +1,5 @@
 import React from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { formatINR, formatShortDate } from '../../services/format';
 
 export interface HomeData {
@@ -52,6 +52,8 @@ export interface HomeData {
     id: string;
     status: string;
     notDeliveredReason: string | null;
+    totalAmountPaise?: number;
+    charged?: boolean;
     items: Array<{ id: string; productName: string; quantity: number; productUnit: string }>;
   } | null;
   tomorrowDelivery: {
@@ -79,18 +81,22 @@ export interface HomeData {
 
 interface Props {
   data: HomeData;
+  refreshing: boolean;
   onRefresh: () => void;
   onNavigateTab: (tab: 'catalogue' | 'schedule' | 'wallet') => void;
   onSkipDate: (subscriptionId: string, targetDate: string) => void;
 }
 
-export function ConsumerHomeScreen({ data, onRefresh, onNavigateTab, onSkipDate }: Props) {
+export function ConsumerHomeScreen({ data, refreshing, onRefresh, onNavigateTab, onSkipDate }: Props) {
   const activeSubs = data.subscriptions.filter((s) => s.status === 'ACTIVE');
   const firstSub = activeSubs[0];
   const isTomorrowSkipped = data.tomorrowDelivery?.status === 'SKIPPED';
 
   return (
-    <ScrollView contentContainerStyle={styles.container}>
+    <ScrollView
+      contentContainerStyle={styles.container}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="#1B6B3A" />}
+    >
       {/* Greeting & Wallet Summary */}
       <View style={styles.heroCard}>
         <View style={styles.rowBetween}>
@@ -140,6 +146,36 @@ export function ConsumerHomeScreen({ data, onRefresh, onNavigateTab, onSkipDate 
         </Text>
         <Text style={styles.cutoffDesc}>{data.cutoffStatus.message}</Text>
       </View>
+
+      {/* Today's Live Delivery Status */}
+      {data.todayDelivery && (
+        <View style={styles.card}>
+          <View style={styles.rowBetween}>
+            <Text style={styles.cardTitle}>Today&apos;s Delivery</Text>
+            <StatusBadge status={data.todayDelivery.status} />
+          </View>
+          {data.todayDelivery.status === 'DELIVERED' && (
+            <Text style={styles.totalLine}>
+              ✓ Delivered! {formatINR(data.todayDelivery.totalAmountPaise ?? 0)} deducted from wallet.
+            </Text>
+          )}
+          {data.todayDelivery.status === 'PENDING' && (
+            <Text style={styles.emptyText}>🛵 Scheduled for morning delivery (5:00 – 7:00 AM IST).</Text>
+          )}
+          {data.todayDelivery.notDeliveredReason && (
+            <Text style={styles.reasonText}>
+              ✕ Reason: {data.todayDelivery.notDeliveredReason} (₹0 charged)
+            </Text>
+          )}
+          <View style={{ marginTop: 6, gap: 4 }}>
+            {data.todayDelivery.items.map((i) => (
+              <Text key={i.id} style={styles.itemName}>
+                • {i.quantity}× {i.productName} ({i.productUnit})
+              </Text>
+            ))}
+          </View>
+        </View>
+      )}
 
       {/* Tomorrow's Delivery Card */}
       <View style={styles.card}>
@@ -209,24 +245,6 @@ export function ConsumerHomeScreen({ data, onRefresh, onNavigateTab, onSkipDate 
           </TouchableOpacity>
         </View>
       </View>
-
-      {/* Today's Delivery Status */}
-      {data.todayDelivery && (
-        <View style={styles.card}>
-          <View style={styles.rowBetween}>
-            <Text style={styles.cardTitle}>Today&apos;s Delivery</Text>
-            <Text style={styles.statusText}>{data.todayDelivery.status}</Text>
-          </View>
-          {data.todayDelivery.notDeliveredReason && (
-            <Text style={styles.reasonText}>Reason: {data.todayDelivery.notDeliveredReason}</Text>
-          )}
-          {data.todayDelivery.items.map((i) => (
-            <Text key={i.id} style={styles.itemName}>
-              • {i.quantity}× {i.productName} ({i.productUnit})
-            </Text>
-          ))}
-        </View>
-      )}
 
       {/* Delivery Streak & Milestones */}
       <View style={styles.streakCard}>

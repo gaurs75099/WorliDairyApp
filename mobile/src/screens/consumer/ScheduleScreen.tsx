@@ -4,6 +4,7 @@ import {
   KeyboardAvoidingView,
   Modal,
   Platform,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -63,6 +64,7 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
   const [compCategory, setCompCategory] = useState<'SPOILT' | 'LEAKED' | 'MISSED_DELIVERY'>('LEAKED');
   const [compDesc, setCompDesc] = useState('');
   const [compPhoto, setCompPhoto] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   async function loadExtras() {
     const [calRes, compRes] = await Promise.all([
@@ -76,6 +78,12 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
   useEffect(() => {
     loadExtras();
   }, [homeData]);
+
+  async function onPullRefresh() {
+    setRefreshing(true);
+    await Promise.all([onRefresh(), loadExtras()]);
+    setRefreshing(false);
+  }
 
   async function handleSkipTomorrow(subId: string, action: 'SKIP' | 'UNSKIP') {
     try {
@@ -201,7 +209,10 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
   }
 
   return (
-    <ScrollView contentContainerStyle={styles.container}>
+    <ScrollView
+      contentContainerStyle={styles.container}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onPullRefresh} tintColor="#1B6B3A" />}
+    >
       {/* Active Subscriptions */}
       <Text style={styles.sectionTitle}>My Subscriptions</Text>
       {homeData.subscriptions.length === 0 ? (

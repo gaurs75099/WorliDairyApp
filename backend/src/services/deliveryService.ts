@@ -142,7 +142,7 @@ export async function markDeliveryAction(input: DeliveryActionInput) {
       },
     });
     throw new LockoutError(
-      `Delivery lockout (${settings.riderLockoutTime} IST) is active. Open stops are marked "missed delivery window" and customers are not charged.`
+      `Shift locked after ${settings.riderLockoutTime} IST. Remaining open stops were closed as 'missed delivery window' with ₹0 charged.`
     );
   }
 
@@ -162,7 +162,7 @@ export async function markDeliveryAction(input: DeliveryActionInput) {
     return {
       duplicate: true,
       syncResult: 'DUPLICATE',
-      message: `Delivery already marked ${delivery.status}; no additional charge applied.`,
+      message: `Already recorded as ${delivery.status} for ${delivery.customer.name} — duplicate action ignored (no extra charge).`,
       delivery,
     };
   }
@@ -210,7 +210,7 @@ export async function markDeliveryAction(input: DeliveryActionInput) {
     return {
       duplicate: false,
       syncResult: 'ACCEPTED',
-      message: `Stop marked Not delivered (${normalizedReason}). Customer was not charged.`,
+      message: `Marked Not Delivered for ${delivery.customer.name} (${normalizedReason}). ₹0 charged; unsold packs logged for hub return.`,
       delivery: updated,
     };
   }
@@ -307,15 +307,23 @@ export async function markDeliveryAction(input: DeliveryActionInput) {
       return { updatedDelivery, streakInfo };
     });
 
+    const unlockedBadge = result.streakInfo.newlyAwardedMilestones[0]?.badgeName;
+    const chargedRupees = (delivery.totalAmountPaise / 100).toFixed(2);
+    const milestoneNote = unlockedBadge ? ` Unlocked "${unlockedBadge}"!` : '';
+
     return {
       duplicate: false,
       syncResult: 'ACCEPTED',
-      message: 'Delivery completed and wallet charged.',
+      message: `Delivered to ${delivery.customer.name}! ₹${chargedRupees} deducted from wallet. Streak: ${result.streakInfo.currentStreak} day(s).${milestoneNote}`,
       delivery: result.updatedDelivery,
       streak: result.streakInfo,
     };
   } catch (err) {
     if (err instanceof InsufficientBalanceError) {
+      const availRupees = (err.balancePaise / 100).toFixed(2);
+      const reqRupees = (err.requiredPaise / 100).toFixed(2);
+      const friendlyMsg = `Cannot deliver to ${delivery.customer.name} — wallet has ₹${availRupees}, needs ₹${reqRupees}. Marked Not Delivered (insufficient balance) so customer can recharge.`;
+
       const updated = await prisma.$transaction(async (tx) => {
         const d = await tx.delivery.update({
           where: { id: delivery.id },
@@ -337,7 +345,7 @@ export async function markDeliveryAction(input: DeliveryActionInput) {
             action: input.action,
             clientTimestamp: validClientTs,
             result: 'REJECTED_ERROR',
-            message: err.message,
+            message: friendlyMsg,
           },
         });
         return d;
@@ -345,7 +353,7 @@ export async function markDeliveryAction(input: DeliveryActionInput) {
       return {
         duplicate: false,
         syncResult: 'REJECTED_ERROR',
-        message: err.message,
+        message: friendlyMsg,
         delivery: updated,
       };
     }
