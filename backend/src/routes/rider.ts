@@ -92,6 +92,11 @@ riderRouter.get('/rider/route', async (req, res) => {
   const pendingCount = stops.filter((s) => s.status === 'PENDING').length;
   const notDeliveredCount = stops.filter((s) => s.status === 'NOT_DELIVERED').length;
 
+  const sanitizedStops = stops.map((s) => ({
+    ...s,
+    proofPhotoUrl: s.proofPhotoUrl ? 'attached' : null,
+  }));
+
   res.json({
     todayIST,
     tomorrowIST,
@@ -109,7 +114,7 @@ riderRouter.get('/rider/route', async (req, res) => {
       notDeliveredCount,
     },
     loadSummary: Array.from(loadMap.values()),
-    stops,
+    stops: sanitizedStops,
   });
 });
 

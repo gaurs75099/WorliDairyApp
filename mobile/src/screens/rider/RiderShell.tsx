@@ -140,7 +140,18 @@ export function RiderShell({ user, onLogout }: Props) {
       const res = await apiRequest<RouteResponse>(`/rider/route${dateQuery}`);
       setRouteData(res);
       if (dayMode === 'today') {
-        await AsyncStorage.setItem(CACHED_ROUTE_KEY, JSON.stringify(res));
+        try {
+          const compactRes: RouteResponse = {
+            ...res,
+            stops: res.stops.map((s) => ({
+              ...s,
+              proofPhotoUrl: s.proofPhotoUrl ? 'attached' : null,
+            })),
+          };
+          await AsyncStorage.setItem(CACHED_ROUTE_KEY, JSON.stringify(compactRes));
+        } catch {
+          await AsyncStorage.removeItem(CACHED_ROUTE_KEY).catch(() => {});
+        }
       }
     } catch (err) {
       if (!silent) {
