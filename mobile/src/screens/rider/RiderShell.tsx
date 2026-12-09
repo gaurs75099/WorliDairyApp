@@ -103,14 +103,18 @@ export function RiderShell({ user, onLogout }: Props) {
   const { withLoading } = useLoading();
   const [tab, setTab] = useState<'route' | 'load'>('route');
   const [dayMode, setDayMode] = useState<'today' | 'tomorrow'>('today');
-  const [stopFilter, setStopFilter] = useState<'PENDING' | 'DELIVERED' | 'NOT_DELIVERED'>('PENDING');
+  const [stopFilter, setStopFilter] = useState<'ALL' | 'PENDING' | 'DELIVERED' | 'NOT_DELIVERED'>('PENDING');
   const [routeData, setRouteData] = useState<RouteResponse | null>(null);
   const [loadingRoute, setLoadingRoute] = useState(true);
+  const [switchingDay, setSwitchingDay] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [offlineMode, setOfflineMode] = useState(false);
   const [queue, setQueue] = useState<QueuedRiderAction[]>([]);
   const [syncing, setSyncing] = useState(false);
   const prevOfflineRef = useRef(false);
+  const requestSeqRef = useRef(0);
+  const listScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const hasInitialAutoFilterRef = useRef(false);
 
   // Delivery proof modal
   const [deliverStop, setDeliverStop] = useState<Stop | null>(null);
@@ -122,12 +126,20 @@ export function RiderShell({ user, onLogout }: Props) {
   const [failStop, setFailStop] = useState<Stop | null>(null);
 
   const loadRoute = useCallback(async (silent = false) => {
+    const reqId = ++requestSeqRef.current;
     const q = await getOfflineQueue();
+    if (reqId !== requestSeqRef.current) return;
     setQueue(q);
     if (offlineMode) {
       if (!routeData) {
         const cached = await AsyncStorage.getItem(CACHED_ROUTE_KEY);
-        if (cached) setRouteData(JSON.parse(cached));
+        if (cached && reqId === requestSeqRef.current) {
+          setRouteData(JSON.parse(cached));
+        }
+      }
+      if (reqId === requestSeqRef.current) {
+        setLoadingRoute(false);
+        setSwitchingDay(false);
       }
       return;
     }
@@ -142,7 +154,14 @@ export function RiderShell({ user, onLogout }: Props) {
             })()
           : '';
       const res = await apiRequest<RouteResponse>(`/rider/route${dateQuery}`);
+      if (reqId !== requestSeqRef.current) return;
       setRouteData(res);
+      if (!hasInitialAutoFilterRef.current && !res.isPreview) {
+        hasInitialAutoFilterRef.current = true;
+        if (res.summary.pendingCount === 0 && res.stops.length > 0) {
+          setStopFilter('ALL');
+        }
+      }
       if (dayMode === 'today') {
         try {
           const compactRes: RouteResponse = {
@@ -158,7 +177,7 @@ export function RiderShell({ user, onLogout }: Props) {
         }
       }
     } catch (err) {
-      if (!silent) {
+      if (!silent && reqId === requestSeqRef.current) {
         const cached = await AsyncStorage.getItem(CACHED_ROUTE_KEY);
         if (cached) {
           setRouteData(JSON.parse(cached));
@@ -169,7 +188,10 @@ export function RiderShell({ user, onLogout }: Props) {
         );
       }
     } finally {
-      setLoadingRoute(false);
+      if (reqId === requestSeqRef.current) {
+        setLoadingRoute(false);
+        setSwitchingDay(false);
+      }
     }
   }, [offlineMode, dayMode, showToast]);
 
@@ -341,12 +363,14 @@ export function RiderShell({ user, onLogout }: Props) {
     Linking.openURL(url);
   }
 
-  async function moveStop(index: number, delta: -1 | 1) {
+  async function moveStop(stopId: string, delta: -1 | 1) {
     if (!routeData) return;
+    const realIdx = routeData.stops.findIndex((s) => s.id === stopId);
+    if (realIdx < 0) return;
     const next = [...routeData.stops];
-    const targetIdx = index + delta;
+    const targetIdx = realIdx + delta;
     if (targetIdx < 0 || targetIdx >= next.length) return;
-    const [moved] = next.splice(index, 1);
+    const [moved] = next.splice(realIdx, 1);
     next.splice(targetIdx, 0, moved);
     setRouteData({ ...routeData, stops: next });
     if (!offlineMode) {
@@ -364,6 +388,23 @@ export function RiderShell({ user, onLogout }: Props) {
     }
   }
 
+  function handleSelectDayMode(nextDay: 'today' | 'tomorrow') {
+    if (nextDay === 'tomorrow' && offlineMode) {
+      showToast('Turn off Offline Mode to view Tomorrow Preview.', 'info');
+      return;
+    }
+    if (nextDay !== dayMode) {
+      setSwitchingDay(true);
+      setDayMode(nextDay);
+      listScrollRef.current?.scrollTo({ y: 0, animated: false });
+    }
+  }
+
+  function handleSelectFilter(nextFilter: 'ALL' | 'PENDING' | 'DELIVERED' | 'NOT_DELIVERED') {
+    setStopFilter(nextFilter);
+    listScrollRef.current?.scrollTo({ y: 0, animated: false });
+  }
+
   const queuedByDeliveryId = new Map(queue.map((q) => [q.deliveryId, q]));
   const allStops = routeData?.stops ?? [];
   const pendingStops = allStops.filter(
@@ -376,11 +417,22 @@ export function RiderShell({ user, onLogout }: Props) {
     (s) => s.status === 'NOT_DELIVERED' && !queuedByDeliveryId.has(s.id)
   );
   const visibleStops =
-    stopFilter === 'PENDING'
+    stopFilter === 'ALL'
+      ? allStops
+      : stopFilter === 'PENDING'
       ? pendingStops
       : stopFilter === 'DELIVERED'
       ? deliveredStops
       : notDeliveredStops;
+
+  const activeFilterSummary =
+    stopFilter === 'ALL'
+      ? `Showing all ${allStops.length} stop(s)`
+      : stopFilter === 'PENDING'
+      ? `Showing ${pendingStops.length} Pending stop(s)`
+      : stopFilter === 'DELIVERED'
+      ? `Showing ${deliveredStops.length} Delivered stop(s)`
+      : `Showing ${notDeliveredStops.length} Failed stop(s)`;
 
   const totalStopsCount = allStops.length;
   const completedCount = deliveredStops.length + notDeliveredStops.length;
@@ -455,20 +507,20 @@ export function RiderShell({ user, onLogout }: Props) {
       <View style={styles.daySwitchRow}>
         <TouchableOpacity
           style={[styles.daySwitchBtn, dayMode === 'today' && styles.daySwitchActive]}
-          onPress={() => setDayMode('today')}
+          onPress={() => handleSelectDayMode('today')}
         >
           <Text style={[styles.daySwitchText, dayMode === 'today' && styles.daySwitchTextActive]}>
-            Today&apos;s Shift
+            {dayMode === 'today' ? '● ' : ''}Today&apos;s Shift
           </Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={[styles.daySwitchBtn, dayMode === 'tomorrow' && styles.daySwitchActive]}
-          onPress={() => setDayMode('tomorrow')}
+          onPress={() => handleSelectDayMode('tomorrow')}
         >
           <Text
             style={[styles.daySwitchText, dayMode === 'tomorrow' && styles.daySwitchTextActive]}
           >
-            Tomorrow Preview
+            {dayMode === 'tomorrow' ? '● ' : ''}Tomorrow Preview
           </Text>
         </TouchableOpacity>
       </View>
@@ -501,10 +553,12 @@ export function RiderShell({ user, onLogout }: Props) {
         </TouchableOpacity>
       </View>
 
-      {loadingRoute && !routeData ? (
+      {(loadingRoute && !routeData) || switchingDay ? (
         <View style={styles.loaderBox}>
           <ActivityIndicator size="large" color="#22C55E" />
-          <Text style={styles.loaderText}>Loading today&apos;s morning route...</Text>
+          <Text style={styles.loaderText}>
+            {dayMode === 'tomorrow' ? 'Loading Tomorrow Preview...' : "Loading Today's Shift..."}
+          </Text>
         </View>
       ) : tab === 'load' ? (
         <ScrollView
@@ -544,6 +598,7 @@ export function RiderShell({ user, onLogout }: Props) {
               <View style={styles.bucketRow}>
                 {(
                   [
+                    { key: 'ALL', label: `All (${allStops.length})`, activeBg: '#475569' },
                     { key: 'PENDING', label: `Pending (${pendingStops.length})`, activeBg: '#0284C7' },
                     { key: 'DELIVERED', label: `Delivered (${deliveredStops.length})`, activeBg: '#16A34A' },
                     { key: 'NOT_DELIVERED', label: `Failed (${notDeliveredStops.length})`, activeBg: '#DC2626' },
@@ -553,23 +608,29 @@ export function RiderShell({ user, onLogout }: Props) {
                   return (
                     <TouchableOpacity
                       key={b.key}
-                      onPress={() => setStopFilter(b.key)}
+                      onPress={() => handleSelectFilter(b.key)}
                       style={[
                         styles.bucketPill,
-                        active && { backgroundColor: b.activeBg, borderColor: b.activeBg },
+                        active && {
+                          backgroundColor: b.activeBg,
+                          borderColor: '#FFFFFF',
+                          borderWidth: 1.5,
+                        },
                       ]}
                     >
                       <Text style={[styles.bucketText, active && styles.bucketTextActive]}>
-                        {b.label}
+                        {active ? `● ${b.label}` : b.label}
                       </Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
+              <Text style={styles.filterStatusText}>{activeFilterSummary}</Text>
             </View>
           )}
 
           <ScrollView
+            ref={listScrollRef}
             contentContainerStyle={styles.list}
             refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onPullRefresh} tintColor="#4ADE80" />}
           >
@@ -578,6 +639,8 @@ export function RiderShell({ user, onLogout }: Props) {
                 <Text style={styles.emptyBucketTitle}>
                   {routeData?.isPreview
                     ? 'No stops scheduled for tomorrow yet'
+                    : stopFilter === 'ALL'
+                    ? 'No stops scheduled for today'
                     : stopFilter === 'PENDING'
                     ? '🎉 All stops completed for today!'
                     : stopFilter === 'DELIVERED'
@@ -586,9 +649,33 @@ export function RiderShell({ user, onLogout }: Props) {
                 </Text>
                 <Text style={styles.emptyBucketSub}>
                   {stopFilter === 'PENDING' && !routeData?.isPreview
-                    ? 'Switch to Delivered or Failed tabs above to review completed stops.'
+                    ? 'Switch tabs below or above to review completed stops.'
                     : 'Pull down to refresh anytime.'}
                 </Text>
+                {!routeData?.isPreview && stopFilter === 'PENDING' && (
+                  <View style={styles.emptyActionRow}>
+                    {deliveredStops.length > 0 && (
+                      <TouchableOpacity
+                        style={[styles.emptyQuickBtn, { backgroundColor: '#16A34A' }]}
+                        onPress={() => handleSelectFilter('DELIVERED')}
+                      >
+                        <Text style={styles.emptyQuickBtnText}>
+                          View Delivered ({deliveredStops.length})
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                    {notDeliveredStops.length > 0 && (
+                      <TouchableOpacity
+                        style={[styles.emptyQuickBtn, { backgroundColor: '#DC2626' }]}
+                        onPress={() => handleSelectFilter('NOT_DELIVERED')}
+                      >
+                        <Text style={styles.emptyQuickBtnText}>
+                          View Failed ({notDeliveredStops.length})
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                )}
               </View>
             ) : (
               (routeData?.isPreview ? allStops : visibleStops).map((stop, idx) => {
@@ -604,10 +691,10 @@ export function RiderShell({ user, onLogout }: Props) {
                       </Text>
                       {isOpen && (
                         <View style={styles.reorderBtns}>
-                          <TouchableOpacity onPress={() => moveStop(idx, -1)} style={styles.miniBtn}>
+                          <TouchableOpacity onPress={() => moveStop(stop.id, -1)} style={styles.miniBtn}>
                             <Text style={styles.miniBtnText}>▲</Text>
                           </TouchableOpacity>
-                          <TouchableOpacity onPress={() => moveStop(idx, 1)} style={styles.miniBtn}>
+                          <TouchableOpacity onPress={() => moveStop(stop.id, 1)} style={styles.miniBtn}>
                             <Text style={styles.miniBtnText}>▼</Text>
                           </TouchableOpacity>
                         </View>
@@ -909,18 +996,20 @@ const styles = StyleSheet.create({
   progressLabel: { color: '#CBD5E1', fontSize: 12, fontWeight: '700' },
   progressTrack: { height: 7, borderRadius: 99, backgroundColor: '#1E293B', overflow: 'hidden' },
   progressFill: { height: '100%', backgroundColor: '#22C55E', borderRadius: 99 },
-  bucketRow: { flexDirection: 'row', gap: 8 },
+  bucketRow: { flexDirection: 'row', gap: 6 },
   bucketPill: {
     flex: 1,
     paddingVertical: 8,
+    paddingHorizontal: 4,
     borderRadius: 10,
     backgroundColor: '#1E293B',
     borderWidth: 1,
     borderColor: '#334155',
     alignItems: 'center',
   },
-  bucketText: { color: '#94A3B8', fontSize: 11, fontWeight: '800' },
-  bucketTextActive: { color: '#FFFFFF' },
+  bucketText: { color: '#94A3B8', fontSize: 11, fontWeight: '800', textAlign: 'center' },
+  bucketTextActive: { color: '#FFFFFF', fontWeight: '900' },
+  filterStatusText: { color: '#94A3B8', fontSize: 11, fontWeight: '700' },
   emptyBucketCard: {
     backgroundColor: '#1E293B',
     borderRadius: 16,
@@ -928,8 +1017,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#334155',
     alignItems: 'center',
-    gap: 6,
+    gap: 8,
   },
+  emptyActionRow: { flexDirection: 'row', gap: 8, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' },
+  emptyQuickBtn: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10 },
+  emptyQuickBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
   emptyBucketTitle: { color: '#F8FAFC', fontSize: 15, fontWeight: '800', textAlign: 'center' },
   emptyBucketSub: { color: '#94A3B8', fontSize: 12, textAlign: 'center' },
   deliveredMeta: { color: '#86EFAC', fontSize: 12, fontWeight: '700' },

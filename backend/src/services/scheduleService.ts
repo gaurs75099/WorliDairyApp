@@ -240,7 +240,11 @@ export async function syncCustomerDeliveryForDate(
 /**
  * Materializes PENDING/SKIPPED deliveries for all customers who have active subscriptions or addons on dateStr.
  */
-export async function ensureDeliveriesGeneratedForDate(dateStr: string, now: Date = new Date()) {
+export async function ensureDeliveriesGeneratedForDate(
+  dateStr: string,
+  now: Date = new Date(),
+  options?: { riderId?: string; onlyMissing?: boolean }
+) {
   const [subUsers, addonUsers] = await Promise.all([
     prisma.subscription.findMany({
       where: { status: 'ACTIVE' },
@@ -254,16 +258,38 @@ export async function ensureDeliveriesGeneratedForDate(dateStr: string, now: Dat
     }),
   ]);
 
-  const customerIds = Array.from(
+  let customerIds = Array.from(
     new Set([...subUsers.map((u) => u.userId), ...addonUsers.map((u) => u.userId)])
   );
 
+  if (customerIds.length === 0) {
+    return [];
+  }
+
+  if (options?.riderId) {
+    const riderCustomers = await prisma.user.findMany({
+      where: { id: { in: customerIds }, assignedRiderId: options.riderId },
+      select: { id: true },
+    });
+    customerIds = riderCustomers.map((u) => u.id);
+    if (customerIds.length === 0) {
+      return [];
+    }
+  }
+
+  const existingDeliveries = await prisma.delivery.findMany({
+    where: { deliveryDate: dateStr, customerId: { in: customerIds } },
+  });
+  const existingByCustomerId = new Map(existingDeliveries.map((d) => [d.customerId, d]));
+
   const results = [];
   for (const customerId of customerIds) {
-    const existing = await prisma.delivery.findUnique({
-      where: { deliveryDate_customerId: { deliveryDate: dateStr, customerId } },
-    });
+    const existing = existingByCustomerId.get(customerId);
     if (existing && (existing.status === 'DELIVERED' || existing.status === 'NOT_DELIVERED')) {
+      results.push(existing);
+      continue;
+    }
+    if (options?.onlyMissing && existing) {
       results.push(existing);
       continue;
     }

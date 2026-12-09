@@ -26,7 +26,7 @@ riderRouter.get('/rider/route', async (req, res) => {
   const isPreview = targetDate > todayIST;
   const settings = await getAppSettings();
 
-  await ensureDeliveriesGeneratedForDate(targetDate);
+  await ensureDeliveriesGeneratedForDate(targetDate, new Date(), { riderId, onlyMissing: true });
   const lockoutState = isPreview
     ? { lockedCount: 0, lockedOut: false, lockoutTime: settings.riderLockoutTime }
     : await enforceLockoutForDate(targetDate);
