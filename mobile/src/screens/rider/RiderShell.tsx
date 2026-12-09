@@ -1,20 +1,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
-  Alert,
   Linking,
   Modal,
   Platform,
-  SafeAreaView,
   ScrollView,
+  StatusBar as RNStatusBar,
   StyleSheet,
   Switch,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
+import { useToast } from '../../components/Toast';
 import { apiRequest } from '../../services/api';
 import { generateIdempotencyKey } from '../../services/format';
 import {
@@ -87,6 +88,8 @@ const NOT_DELIVERED_REASONS = [
 ] as const;
 
 export function RiderShell({ user, onLogout }: Props) {
+  const insets = useSafeAreaInsets();
+  const { showToast } = useToast();
   const [tab, setTab] = useState<'route' | 'load'>('route');
   const [dayMode, setDayMode] = useState<'today' | 'tomorrow'>('today');
   const [routeData, setRouteData] = useState<RouteResponse | null>(null);
@@ -134,12 +137,12 @@ export function RiderShell({ user, onLogout }: Props) {
       if (cached) {
         setRouteData(JSON.parse(cached));
       }
-      Alert.alert(
-        'Offline Route Loaded',
-        err instanceof Error ? `${err.message} (showing cached route)` : 'Unable to reach server'
+      showToast(
+        err instanceof Error ? `${err.message} (showing cached route)` : 'Offline route loaded',
+        'info'
       );
     }
-  }, [offlineMode, dayMode]);
+  }, [offlineMode, dayMode, showToast]);
 
   useEffect(() => {
     loadRoute();
@@ -148,7 +151,7 @@ export function RiderShell({ user, onLogout }: Props) {
   const handleSyncQueue = useCallback(async (silent = false) => {
     if (offlineMode) {
       if (!silent) {
-        Alert.alert('Offline Mode Active', 'Turn off Simulated Offline Mode to sync with the server.');
+        showToast('Turn off Offline Mode to sync with the server.', 'info');
       }
       return;
     }
@@ -158,21 +161,16 @@ export function RiderShell({ user, onLogout }: Props) {
     try {
       const res = await flushOfflineQueue();
       setQueue(res.remaining);
-      Alert.alert(
-        'Offline Sync Complete',
-        `Processed ${res.syncedCount} action(s).\n${res.results
-          .map((r) => `• ${r.status}: ${r.message}`)
-          .join('\n')}`
-      );
+      showToast(`Synced ${res.syncedCount} queued offline action(s).`, 'success');
       await loadRoute();
     } catch (err) {
       if (!silent) {
-        Alert.alert('Sync Failed', err instanceof Error ? err.message : 'Network error');
+        showToast(err instanceof Error ? err.message : 'Sync failed', 'error');
       }
     } finally {
       setSyncing(false);
     }
-  }, [offlineMode, loadRoute]);
+  }, [offlineMode, loadRoute, showToast]);
 
   // Auto-sync queued actions when returning from offline mode or when browser reconnects
   useEffect(() => {
@@ -197,7 +195,7 @@ export function RiderShell({ user, onLogout }: Props) {
     if (offlineMode) {
       const nextQ = await enqueueOfflineAction(payload);
       setQueue(nextQ);
-      Alert.alert('Saved Offline', 'Action queued locally and will sync when online.');
+      showToast('Saved offline! Will auto-sync when connection returns.', 'info');
       return;
     }
 
@@ -206,18 +204,24 @@ export function RiderShell({ user, onLogout }: Props) {
         method: 'POST',
         body: JSON.stringify(payload),
       });
+      showToast(
+        payload.action === 'DELIVERED'
+          ? 'Stop marked Delivered & wallet charged.'
+          : 'Stop marked Not Delivered (customer not charged).',
+        'success'
+      );
       await loadRoute();
     } catch (err) {
       const status = (err as { status?: number }).status;
       if (status === 403 || status === 400) {
-        Alert.alert('Server Rejected Action', err instanceof Error ? err.message : 'Blocked');
+        showToast(err instanceof Error ? err.message : 'Action rejected by server', 'error');
         await loadRoute();
         return;
       }
       // Network failure -> queue offline cleanly
       const nextQ = await enqueueOfflineAction(payload);
       setQueue(nextQ);
-      Alert.alert('Offline Fallback', 'Network unreachable — action queued for sync.');
+      showToast('Network unreachable — action queued offline.', 'info');
     }
   }
 
@@ -287,26 +291,33 @@ export function RiderShell({ user, onLogout }: Props) {
         method: 'PATCH',
         body: JSON.stringify({ orderedDeliveryIds: next.map((s) => s.id) }),
       });
+      showToast('Route order updated.', 'success');
     }
   }
 
   const queuedByDeliveryId = new Map(queue.map((q) => [q.deliveryId, q]));
+  const headerTopPadding =
+    Math.max(insets.top, Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 24) : 10) + 10;
 
   return (
-    <SafeAreaView style={styles.safe}>
+    <View style={styles.safe}>
       {/* Dark High-Contrast Shift Header */}
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.headerTitle}>🛵 {user.name}</Text>
-          <Text style={styles.headerSub}>
-            {routeData
-              ? `${routeData.dateIST} · ${routeData.currentTimeIST} IST (Lockout ${routeData.lockoutTime})`
-              : 'Loading route...'}
-          </Text>
+      <View style={[styles.header, { paddingTop: headerTopPadding }]}>
+        <View style={styles.headerInner}>
+          <View style={styles.headerTitleCol}>
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              🛵 {user.name}
+            </Text>
+            <Text style={styles.headerSub} numberOfLines={1}>
+              {routeData
+                ? `${routeData.dateIST} · ${routeData.currentTimeIST} IST (Lockout ${routeData.lockoutTime})`
+                : 'Loading route...'}
+            </Text>
+          </View>
+          <TouchableOpacity onPress={onLogout} style={styles.logoutBtn}>
+            <Text style={styles.logoutText}>Sign Out</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity onPress={onLogout} style={styles.logoutBtn}>
-          <Text style={styles.logoutText}>Sign Out</Text>
-        </TouchableOpacity>
       </View>
 
       {/* Lockout & Offline Status Controls */}
@@ -499,7 +510,7 @@ export function RiderShell({ user, onLogout }: Props) {
       {/* Proof of Delivery Modal */}
       <Modal visible={Boolean(deliverStop)} transparent animationType="slide">
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
+          <View style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom, 22) }]}>
             <Text style={styles.modalTitle}>Confirm Delivery: {deliverStop?.customer.name}</Text>
             <Text style={styles.modalSub}>
               Attach a photo OR capture GPS timestamp proof.
@@ -554,7 +565,7 @@ export function RiderShell({ user, onLogout }: Props) {
                 onPress={async () => {
                   if (!deliverStop) return;
                   if (!proofPhoto && !gpsCoords) {
-                    Alert.alert('Proof Required', 'Please tap Photo Proof or GPS + Timestamp first.');
+                    showToast('Please tap Photo Proof or GPS + Timestamp first.', 'error');
                     return;
                   }
                   const stop = deliverStop;
@@ -581,7 +592,7 @@ export function RiderShell({ user, onLogout }: Props) {
       {/* Not Delivered Reason Modal */}
       <Modal visible={Boolean(failStop)} transparent animationType="slide">
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
+          <View style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom, 22) }]}>
             <Text style={styles.modalTitle}>Not Delivered Reason</Text>
             <Text style={styles.modalSub}>
               Customer {failStop?.customer.name} will NOT be charged.
@@ -612,21 +623,28 @@ export function RiderShell({ user, onLogout }: Props) {
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#0F172A' },
   header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingBottom: 12,
     backgroundColor: '#1E293B',
     borderBottomWidth: 1,
     borderBottomColor: '#334155',
   },
+  headerInner: {
+    width: '100%',
+    maxWidth: 680,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  headerTitleCol: { flex: 1, marginRight: 10 },
   headerTitle: { fontSize: 18, fontWeight: '800', color: '#F8FAFC' },
   headerSub: { fontSize: 11, color: '#94A3B8', marginTop: 2 },
   logoutBtn: {

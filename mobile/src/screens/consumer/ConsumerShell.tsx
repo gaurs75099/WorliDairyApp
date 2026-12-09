@@ -1,13 +1,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
-  SafeAreaView,
+  Platform,
+  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useToast } from '../../components/Toast';
 import { apiRequest } from '../../services/api';
 import { AuthUser } from '../LoginScreen';
 import { ConsumerHomeScreen, HomeData } from './ConsumerHomeScreen';
@@ -23,6 +25,8 @@ interface Props {
 }
 
 export function ConsumerShell({ user, onLogout }: Props) {
+  const insets = useSafeAreaInsets();
+  const { showToast } = useToast();
   const [tab, setTab] = useState<ConsumerTab>('home');
   const [homeData, setHomeData] = useState<HomeData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -32,11 +36,11 @@ export function ConsumerShell({ user, onLogout }: Props) {
       const res = await apiRequest<HomeData>('/consumer/home');
       setHomeData(res);
     } catch (err) {
-      Alert.alert('Sync Error', err instanceof Error ? err.message : 'Unable to reach backend');
+      showToast(err instanceof Error ? err.message : 'Unable to reach backend', 'error');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [showToast]);
 
   useEffect(() => {
     loadHome();
@@ -53,15 +57,15 @@ export function ConsumerShell({ user, onLogout }: Props) {
           action: 'SKIP',
         }),
       });
-      Alert.alert(
-        isDayAfter ? 'Skipped (After Cutoff Rule)' : 'Tomorrow Skipped',
+      showToast(
         isDayAfter
-          ? `Nightly cutoff (${homeData.cutoffStatus.cutoffTime} IST) has passed, so tomorrow is locked. Skipped ${targetDate} (day after tomorrow) instead.`
-          : 'Your stop has been removed from tomorrow’s rider route and dairy demand sheet.'
+          ? `After ${homeData.cutoffStatus.cutoffTime} IST cutoff — skipped ${targetDate} (day after tomorrow).`
+          : 'Tomorrow skipped! Removed from rider route & demand sheet.',
+        'success'
       );
       await loadHome();
     } catch (err) {
-      Alert.alert('Cutoff Notice', err instanceof Error ? err.message : 'Cannot skip delivery');
+      showToast(err instanceof Error ? err.message : 'Cannot skip delivery', 'error');
     }
   }
 
@@ -69,17 +73,26 @@ export function ConsumerShell({ user, onLogout }: Props) {
     homeData?.applicableOffers.some((o) => o.code === 'MILK1' && o.isEligible)
   );
 
+  const headerTopPadding =
+    Math.max(insets.top, Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 24) : 10) + 10;
+
   return (
-    <SafeAreaView style={styles.safe}>
-      {/* Top Bar */}
-      <View style={styles.header}>
-        <View>
-          <Text style={styles.brand}>🥛 Worli Dairy</Text>
-          <Text style={styles.roleTag}>Consumer · {user.phone}</Text>
+    <View style={styles.safe}>
+      {/* Responsive Top Bar */}
+      <View style={[styles.header, { paddingTop: headerTopPadding }]}>
+        <View style={styles.headerInner}>
+          <View style={styles.headerBrandCol}>
+            <Text style={styles.brand} numberOfLines={1}>
+              🥛 Worli Dairy
+            </Text>
+            <Text style={styles.roleTag} numberOfLines={1}>
+              Consumer · {user.name} ({user.phone})
+            </Text>
+          </View>
+          <TouchableOpacity onPress={onLogout} style={styles.logoutBtn}>
+            <Text style={styles.logoutText}>Sign Out</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity onPress={onLogout} style={styles.logoutBtn}>
-          <Text style={styles.logoutText}>Sign Out</Text>
-        </TouchableOpacity>
       </View>
 
       {/* Body */}
@@ -123,7 +136,7 @@ export function ConsumerShell({ user, onLogout }: Props) {
       </View>
 
       {/* Bottom Tabs */}
-      <View style={styles.tabBar}>
+      <View style={[styles.tabBar, { paddingBottom: Math.max(insets.bottom, 10) }]}>
         {(
           [
             { key: 'home', label: 'Home', icon: '🏠' },
@@ -147,33 +160,43 @@ export function ConsumerShell({ user, onLogout }: Props) {
           );
         })}
       </View>
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#FBFBF7' },
   header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
     paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingBottom: 12,
     backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
     borderBottomColor: '#E2E8F0',
   },
+  headerInner: {
+    width: '100%',
+    maxWidth: 680,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  headerBrandCol: {
+    flex: 1,
+    marginRight: 10,
+  },
   brand: { fontSize: 18, fontWeight: '800', color: '#1B6B3A' },
-  roleTag: { fontSize: 11, color: '#64748B' },
+  roleTag: { fontSize: 11, color: '#64748B', marginTop: 1 },
   logoutBtn: {
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 7,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: '#CBD5E1',
+    flexShrink: 0,
   },
   logoutText: { fontSize: 12, fontWeight: '700', color: '#334155' },
-  body: { flex: 1 },
+  body: { flex: 1, width: '100%', maxWidth: 680, alignSelf: 'center' },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
   loadingText: { fontSize: 13, color: '#64748B' },
   tabBar: {

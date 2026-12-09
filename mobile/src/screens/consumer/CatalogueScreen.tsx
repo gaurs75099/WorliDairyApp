@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Alert,
   Modal,
   ScrollView,
   StyleSheet,
@@ -9,6 +8,8 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useToast } from '../../components/Toast';
 import { apiRequest } from '../../services/api';
 import { formatINR } from '../../services/format';
 
@@ -39,6 +40,8 @@ export function CatalogueScreen({
   hasMilk1Offer,
   onActionCompleted,
 }: Props) {
+  const insets = useSafeAreaInsets();
+  const { showToast } = useToast();
   const [products, setProducts] = useState<Product[]>([]);
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -72,10 +75,13 @@ export function CatalogueScreen({
         }),
       });
       setSelectedProduct(null);
-      Alert.alert('Subscribed!', `${selectedProduct.name} scheduled starting ${chosenStartDate}.`);
+      showToast(
+        `Subscribed to ${selectedProduct.name} starting ${chosenStartDate}!`,
+        'success'
+      );
       onActionCompleted();
     } catch (err) {
-      Alert.alert('Error', err instanceof Error ? err.message : 'Failed to create subscription');
+      showToast(err instanceof Error ? err.message : 'Failed to create subscription', 'error');
     } finally {
       setSaving(false);
     }
@@ -91,13 +97,10 @@ export function CatalogueScreen({
           deliveryDate: earliestEditableDate,
         }),
       });
-      Alert.alert(
-        'Add-on Added',
-        `1× ${product.name} added for ${earliestEditableDate}.`
-      );
+      showToast(`1× ${product.name} added for ${earliestEditableDate}.`, 'success');
       onActionCompleted();
     } catch (err) {
-      Alert.alert('Cutoff Notice', err instanceof Error ? err.message : 'Unable to add item');
+      showToast(err instanceof Error ? err.message : 'Unable to add item', 'error');
     }
   }
 
@@ -171,7 +174,7 @@ export function CatalogueScreen({
       {/* Subscribe Modal */}
       <Modal visible={Boolean(selectedProduct)} transparent animationType="slide">
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
+          <View style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom, 24) }]}>
             <Text style={styles.modalTitle}>Subscribe: {selectedProduct?.name}</Text>
             <Text style={styles.modalSub}>
               {selectedProduct?.unit} · {selectedProduct ? formatINR(selectedProduct.pricePaise) : ''} per pack

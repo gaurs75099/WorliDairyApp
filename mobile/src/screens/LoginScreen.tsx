@@ -4,12 +4,15 @@ import {
   KeyboardAvoidingView,
   Platform,
   ScrollView,
+  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useToast } from '../components/Toast';
 import { apiRequest, getApiBaseUrl, setApiBaseUrl, setAuthToken } from '../services/api';
 
 export interface AuthUser {
@@ -32,6 +35,8 @@ const DEMO_ACCOUNTS = [
 ];
 
 export function LoginScreen({ onLoginSuccess }: Props) {
+  const insets = useSafeAreaInsets();
+  const { showToast } = useToast();
   const [phone, setPhone] = useState('9876543210');
   const [otp, setOtp] = useState('123456');
   const [name, setName] = useState('');
@@ -58,6 +63,7 @@ export function LoginScreen({ onLoginSuccess }: Props) {
       });
       setIsExisting(res.isExistingUser);
       setOtpSent(true);
+      showToast(`Mock OTP sent to ${phone}. Use 123456.`, 'info');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to request OTP');
     } finally {
@@ -91,15 +97,25 @@ export function LoginScreen({ onLoginSuccess }: Props) {
     const cleaned = await setApiBaseUrl(serverUrl);
     setServerUrl(cleaned);
     setServerSaved(true);
+    showToast(`Server URL updated to ${cleaned}`, 'success');
     setTimeout(() => setServerSaved(false), 2000);
   }
+
+  const topPad =
+    Math.max(insets.top, Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 24) : 12) + 20;
 
   return (
     <KeyboardAvoidingView
       style={styles.flex}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <ScrollView contentContainerStyle={styles.container} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        contentContainerStyle={[
+          styles.container,
+          { paddingTop: topPad, paddingBottom: Math.max(insets.bottom, 24) + 20 },
+        ]}
+        keyboardShouldPersistTaps="handled"
+      >
         <View style={styles.brandBox}>
           <View style={styles.logoCircle}>
             <Text style={styles.logoText}>🥛</Text>

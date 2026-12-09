@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Alert,
   Modal,
   Platform,
   ScrollView,
@@ -10,7 +9,9 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
+import { useToast } from '../../components/Toast';
 import { apiRequest } from '../../services/api';
 import { formatINR } from '../../services/format';
 
@@ -60,6 +61,8 @@ interface Props {
 }
 
 export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
+  const insets = useSafeAreaInsets();
+  const { showToast } = useToast();
   const [data, setData] = useState<WalletPayload | null>(null);
   const [amountRupees, setAmountRupees] = useState('2000');
   const [selectedOfferCode, setSelectedOfferCode] = useState<string>('BONUS100');
@@ -152,7 +155,7 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
 
   async function startRecharge() {
     if (amountPaise < 100) {
-      Alert.alert('Minimum Recharge', 'Please enter at least ₹1.');
+      showToast('Minimum recharge amount is ₹1.', 'error');
       return;
     }
     setCreating(true);
@@ -170,7 +173,7 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
         setCheckoutOrder(order);
       }
     } catch (err) {
-      Alert.alert('Error', err instanceof Error ? err.message : 'Unable to start Razorpay');
+      showToast(err instanceof Error ? err.message : 'Unable to start Razorpay', 'error');
     } finally {
       setCreating(false);
     }
@@ -187,14 +190,14 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
         }),
       });
       setCheckoutOrder(null);
-      Alert.alert(
-        'Recharge Successful!',
-        `New wallet balance: ${formatINR(res.walletBalancePaise)}`
+      showToast(
+        `Wallet recharged! New balance: ${formatINR(res.walletBalancePaise)}`,
+        'success'
       );
       await load();
       onBalanceChanged();
     } catch (err) {
-      Alert.alert('Verification Failed', err instanceof Error ? err.message : 'Payment error');
+      showToast(err instanceof Error ? err.message : 'Payment verification failed', 'error');
     }
   }
 
@@ -407,7 +410,7 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
               />
             </View>
           ) : (
-            <View style={styles.modalSheet}>
+            <View style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom, 22) }]}>
               <Text style={styles.modalTitle}>Razorpay Test Mode Checkout</Text>
               <Text style={styles.offerSub}>Order ID: {checkoutOrder?.orderId}</Text>
               {checkoutOrder?.fallbackNotice && (

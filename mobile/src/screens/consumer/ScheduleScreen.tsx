@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Alert,
+  Image,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,7 +11,9 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
+import { useToast } from '../../components/Toast';
 import { apiRequest } from '../../services/api';
 import { formatShortDate } from '../../services/format';
 import { HomeData } from './ConsumerHomeScreen';
@@ -44,6 +48,8 @@ const INSTRUCTION_PRESETS = [
 ];
 
 export function ScheduleScreen({ homeData, onRefresh }: Props) {
+  const insets = useSafeAreaInsets();
+  const { showToast } = useToast();
   const [calendarDays, setCalendarDays] = useState<CalendarDay[]>([]);
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [instructions, setInstructions] = useState(homeData.user.deliveryInstructions ?? '');
@@ -80,13 +86,15 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
           action,
         }),
       });
-      Alert.alert(
-        action === 'SKIP' ? 'Skipped Tomorrow' : 'Resumed Tomorrow',
-        `Updated delivery for ${homeData.cutoffStatus.tomorrowIST}.`
+      showToast(
+        action === 'SKIP'
+          ? `Skipped delivery for ${homeData.cutoffStatus.tomorrowIST}.`
+          : `Resumed delivery for ${homeData.cutoffStatus.tomorrowIST}.`,
+        'success'
       );
       onRefresh();
     } catch (err) {
-      Alert.alert('Cutoff Notice', err instanceof Error ? err.message : 'Unable to update');
+      showToast(err instanceof Error ? err.message : 'Unable to update', 'error');
     }
   }
 
@@ -97,10 +105,10 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
         method: 'PATCH',
         body: JSON.stringify({ quantity: nextQty }),
       });
-      Alert.alert('Quantity Updated', res.notice);
+      showToast(res.notice, 'success');
       onRefresh();
     } catch (err) {
-      Alert.alert('Error', err instanceof Error ? err.message : 'Unable to update quantity');
+      showToast(err instanceof Error ? err.message : 'Unable to update quantity', 'error');
     }
   }
 
@@ -118,19 +126,24 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
         }
       );
       setPauseModalSubId(null);
-      Alert.alert('Vacation Pause Saved', res.notice);
+      showToast(`Vacation pause saved! ${res.notice}`, 'success');
       onRefresh();
     } catch (err) {
-      Alert.alert('Error', err instanceof Error ? err.message : 'Invalid vacation dates');
+      showToast(err instanceof Error ? err.message : 'Invalid vacation dates', 'error');
     }
   }
 
   async function handleClearPause(subId: string) {
-    await apiRequest(`/consumer/subscriptions/${subId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ pauseStartDate: null, pauseEndDate: null }),
-    });
-    onRefresh();
+    try {
+      await apiRequest(`/consumer/subscriptions/${subId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ pauseStartDate: null, pauseEndDate: null }),
+      });
+      showToast('Subscription resumed! Vacation pause cleared.', 'success');
+      onRefresh();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to resume', 'error');
+    }
   }
 
   async function handleSaveInstructions() {
@@ -140,8 +153,10 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
         method: 'PATCH',
         body: JSON.stringify({ deliveryInstructions: instructions }),
       });
-      Alert.alert('Saved', 'Delivery instructions updated for your rider.');
+      showToast('Delivery instructions updated for your rider.', 'success');
       onRefresh();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save instructions', 'error');
     } finally {
       setSavingInstr(false);
     }
@@ -162,22 +177,26 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
   }
 
   async function submitComplaint() {
+    if (compDesc.trim().length < 5) {
+      showToast('Please enter at least 5 characters describing the issue.', 'error');
+      return;
+    }
     try {
       await apiRequest('/consumer/complaints', {
         method: 'POST',
         body: JSON.stringify({
           category: compCategory,
-          description: compDesc,
+          description: compDesc.trim(),
           photoUrl: compPhoto ?? undefined,
         }),
       });
       setComplaintModal(false);
       setCompDesc('');
       setCompPhoto(null);
-      Alert.alert('Complaint Submitted', 'Our ops team will review and issue a wallet refund if applicable.');
+      showToast('Complaint submitted! Ops team will review & issue refund if eligible.', 'success');
       loadExtras();
     } catch (err) {
-      Alert.alert('Error', err instanceof Error ? err.message : 'Failed to submit complaint');
+      showToast(err instanceof Error ? err.message : 'Failed to submit complaint', 'error');
     }
   }
 
@@ -331,8 +350,11 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
 
       {/* Vacation Pause Modal */}
       <Modal visible={Boolean(pauseModalSubId)} transparent animationType="slide">
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom, 22) }]}>
             <Text style={styles.modalTitle}>Schedule Vacation Pause</Text>
             <Text style={styles.mutedText}>
               Dates are YYYY-MM-DD (IST). Earliest editable: {homeData.cutoffStatus.earliestEditableDate}.
@@ -353,53 +375,75 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
               </TouchableOpacity>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Complaint Modal */}
       <Modal visible={complaintModal} transparent animationType="slide">
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalSheet}>
-            <Text style={styles.modalTitle}>Raise Delivery Complaint</Text>
-            <View style={styles.btnRow}>
-              {(['LEAKED', 'SPOILT', 'MISSED_DELIVERY'] as const).map((cat) => (
-                <TouchableOpacity
-                  key={cat}
-                  onPress={() => setCompCategory(cat)}
-                  style={[styles.catBtn, compCategory === cat && styles.catBtnActive]}
-                >
-                  <Text style={[styles.catBtnText, compCategory === cat && { color: '#fff' }]}>
-                    {cat.replace('_', ' ')}
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <View style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom, 22) }]}>
+            <ScrollView bounces={false} keyboardShouldPersistTaps="handled">
+              <View style={styles.modalInnerGap}>
+                <Text style={styles.modalTitle}>Raise Delivery Complaint</Text>
+                <Text style={styles.label}>Issue Category</Text>
+                <View style={styles.btnRow}>
+                  {(['LEAKED', 'SPOILT', 'MISSED_DELIVERY'] as const).map((cat) => (
+                    <TouchableOpacity
+                      key={cat}
+                      onPress={() => setCompCategory(cat)}
+                      style={[styles.catBtn, compCategory === cat && styles.catBtnActive]}
+                    >
+                      <Text style={[styles.catBtnText, compCategory === cat && { color: '#fff' }]}>
+                        {cat.replace('_', ' ')}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <Text style={styles.label}>Description</Text>
+                <TextInput
+                  value={compDesc}
+                  onChangeText={setCompDesc}
+                  placeholder="Describe the issue (e.g. pouch leaked near seal)..."
+                  style={[styles.input, styles.textArea]}
+                  multiline
+                  textAlignVertical="top"
+                />
+
+                <Text style={styles.label}>Photo Proof (Optional)</Text>
+                <TouchableOpacity style={styles.photoUploadBtn} onPress={pickComplaintPhoto}>
+                  <Text style={styles.photoUploadText}>
+                    {compPhoto ? '✓ Photo Attached (Tap to change)' : '📷 Attach Photo of Issue'}
                   </Text>
                 </TouchableOpacity>
-              ))}
-            </View>
-            <Text style={styles.label}>Description</Text>
-            <TextInput
-              value={compDesc}
-              onChangeText={setCompDesc}
-              placeholder="Describe the issue..."
-              style={styles.input}
-              multiline
-            />
-            <TouchableOpacity style={styles.outlineBtn} onPress={pickComplaintPhoto}>
-              <Text style={styles.outlineText}>
-                {compPhoto ? '✓ Photo Attached' : '📷 Attach Photo (Optional)'}
-              </Text>
-            </TouchableOpacity>
-            <View style={styles.btnRow}>
-              <TouchableOpacity
-                style={styles.outlineBtn}
-                onPress={() => setComplaintModal(false)}
-              >
-                <Text style={styles.outlineText}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.saveBtn} onPress={submitComplaint}>
-                <Text style={styles.saveBtnText}>Submit</Text>
-              </TouchableOpacity>
-            </View>
+
+                {compPhoto && (
+                  <View style={styles.previewWrap}>
+                    <Image source={{ uri: compPhoto }} style={styles.previewImg} />
+                    <TouchableOpacity onPress={() => setCompPhoto(null)}>
+                      <Text style={styles.removePhotoText}>Remove Photo</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                <View style={styles.btnRow}>
+                  <TouchableOpacity
+                    style={styles.outlineBtn}
+                    onPress={() => setComplaintModal(false)}
+                  >
+                    <Text style={styles.outlineText}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.saveBtn} onPress={submitComplaint}>
+                    <Text style={styles.saveBtnText}>Submit Complaint</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </ScrollView>
   );
@@ -495,10 +539,36 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     padding: 20,
+    maxHeight: '88%',
     gap: 10,
   },
+  modalInnerGap: { gap: 10 },
   modalTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A' },
   label: { fontSize: 12, fontWeight: '700', color: '#475569' },
+  textArea: { minHeight: 78 },
+  photoUploadBtn: {
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: '#1B6B3A',
+    backgroundColor: '#F0FDF4',
+    borderRadius: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+  },
+  photoUploadText: { fontSize: 13, fontWeight: '700', color: '#1B6B3A' },
+  previewWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 10,
+    padding: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  previewImg: { width: 56, height: 56, borderRadius: 8 },
+  removePhotoText: { fontSize: 12, fontWeight: '700', color: '#DC2626', paddingHorizontal: 8 },
   catBtn: {
     flex: 1,
     paddingVertical: 8,

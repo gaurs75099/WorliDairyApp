@@ -1,14 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { ToastProvider, useToast } from './src/components/Toast';
 import { apiRequest, getAuthToken, setAuthToken } from './src/services/api';
 import { AuthUser, LoginScreen } from './src/screens/LoginScreen';
 import { ConsumerShell } from './src/screens/consumer/ConsumerShell';
 import { RiderShell } from './src/screens/rider/RiderShell';
 
-export default function App() {
+function AppRoot() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checking, setChecking] = useState(true);
+  const { showToast } = useToast();
 
   useEffect(() => {
     (async () => {
@@ -29,6 +32,12 @@ export default function App() {
   async function handleLogout() {
     await setAuthToken(null);
     setUser(null);
+    showToast('Signed out successfully.', 'info');
+  }
+
+  function handleLoginSuccess(loggedInUser: AuthUser) {
+    setUser(loggedInUser);
+    showToast(`Welcome, ${loggedInUser.name}!`, 'success');
   }
 
   if (checking) {
@@ -44,7 +53,7 @@ export default function App() {
     return (
       <>
         <StatusBar style="dark" />
-        <LoginScreen onLoginSuccess={setUser} />
+        <LoginScreen onLoginSuccess={handleLoginSuccess} />
       </>
     );
   }
@@ -66,7 +75,23 @@ export default function App() {
   );
 }
 
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <ToastProvider>
+        <AppRoot />
+      </ToastProvider>
+    </SafeAreaProvider>
+  );
+}
+
 const styles = StyleSheet.create({
-  center: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#FBFBF7', gap: 10 },
+  center: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#FBFBF7',
+    gap: 10,
+  },
   loadingText: { fontSize: 13, color: '#64748B' },
 });
