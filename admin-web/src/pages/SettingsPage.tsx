@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Save, CheckCircle2, PlayCircle, ShieldCheck } from 'lucide-react';
+import { Save, CheckCircle2, PlayCircle, ShieldCheck, CreditCard, RefreshCw } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import { apiFetch } from '../lib/api';
 
@@ -7,6 +7,16 @@ interface Settings {
   orderCutoffTime: string;
   riderLockoutTime: string;
   lowBalanceDaysThreshold: number;
+}
+
+interface RazorpayStatus {
+  configured: boolean;
+  keyIdMasked: string;
+  mode: 'TEST' | 'LIVE';
+  allowTestFallback: boolean;
+  connected?: boolean;
+  message?: string;
+  error?: string;
 }
 
 export function SettingsPage() {
@@ -21,11 +31,73 @@ export function SettingsPage() {
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const [rpStatus, setRpStatus] = useState<RazorpayStatus | null>(null);
+  const [rpKeyId, setRpKeyId] = useState('');
+  const [rpKeySecret, setRpKeySecret] = useState('');
+  const [rpTesting, setRpTesting] = useState(false);
+
   useEffect(() => {
-    apiFetch<{ settings: Settings }>('/admin/settings')
-      .then((res) => setSettings(res.settings))
+    Promise.all([
+      apiFetch<{ settings: Settings }>('/admin/settings'),
+      apiFetch<RazorpayStatus>('/admin/razorpay/status'),
+    ])
+      .then(([settingsRes, razorpayRes]) => {
+        setSettings(settingsRes.settings);
+        setRpStatus(razorpayRes);
+      })
       .finally(() => setLoading(false));
   }, []);
+
+  async function handleTestRazorpay() {
+    setRpTesting(true);
+    try {
+      const res = await apiFetch<RazorpayStatus>('/admin/razorpay/test', { method: 'POST' });
+      setRpStatus(res);
+      showToast(
+        res.connected
+          ? res.message || 'Razorpay connected!'
+          : res.error || 'Razorpay connection failed',
+        res.connected ? 'success' : 'error'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to test Razorpay', 'error');
+    } finally {
+      setRpTesting(false);
+    }
+  }
+
+  async function handleSaveRazorpayKeys(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanId = rpKeyId.trim();
+    const cleanSecret = rpKeySecret.trim();
+    if (!cleanId.startsWith('rzp_test_') && !cleanId.startsWith('rzp_live_')) {
+      showToast('Key ID must start with rzp_test_ or rzp_live_.', 'error');
+      return;
+    }
+    if (cleanSecret.length < 8) {
+      showToast('Key Secret must be at least 8 characters.', 'error');
+      return;
+    }
+    setRpTesting(true);
+    try {
+      const res = await apiFetch<RazorpayStatus & { saved: boolean }>('/admin/razorpay/keys', {
+        method: 'POST',
+        body: JSON.stringify({ keyId: cleanId, keySecret: cleanSecret }),
+      });
+      setRpStatus(res);
+      setRpKeySecret('');
+      showToast(
+        res.connected
+          ? 'Keys saved and verified with Razorpay!'
+          : `Keys saved, but Razorpay returned: ${res.error}`,
+        res.connected ? 'success' : 'info'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to update Razorpay keys', 'error');
+    } finally {
+      setRpTesting(false);
+    }
+  }
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -203,6 +275,81 @@ export function SettingsPage() {
             {saving ? 'Saving...' : 'Save Settings'}
           </button>
         </form>
+
+          {/* Razorpay Payment Gateway Setup & Live Connection Check */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <CreditCard className="w-4 h-4 text-[#1B6B3A]" />
+                  Razorpay Payment Gateway ({rpStatus?.mode ?? 'TEST'} Mode)
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  Active Key: <code>{rpStatus?.keyIdMasked ?? 'Loading...'}</code> · Real Razorpay Checkout popup activates automatically once your Dashboard Business Website Details &amp; Payment Gateway are approved.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={rpTesting}
+                onClick={handleTestRazorpay}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${rpTesting ? 'animate-spin' : ''}`} />
+                {rpTesting ? 'Checking...' : 'Test Connection'}
+              </button>
+            </div>
+
+            {rpStatus && typeof rpStatus.connected === 'boolean' && (
+              <div
+                className={`p-3 rounded-xl text-xs font-semibold ${
+                  rpStatus.connected
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                    : 'bg-amber-50 text-amber-900 border border-amber-200'
+                }`}
+              >
+                {rpStatus.connected
+                  ? `✓ ${rpStatus.message}`
+                  : `⚠ Razorpay API: ${rpStatus.error}. Complete Business Website Details & Payment Gateway activation in Razorpay Dashboard, or enter an activated key below. (Built-in Test Mode Checkout stays active as fallback.)`}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveRazorpayKeys} className="space-y-3 pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Razorpay Key ID
+                  </label>
+                  <input
+                    type="text"
+                    value={rpKeyId}
+                    onChange={(e) => setRpKeyId(e.target.value)}
+                    placeholder="rzp_test_..."
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Razorpay Key Secret
+                  </label>
+                  <input
+                    type="password"
+                    value={rpKeySecret}
+                    onChange={(e) => setRpKeySecret(e.target.value)}
+                    placeholder="Enter Key Secret"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={rpTesting}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {rpTesting ? 'Verifying...' : 'Save & Verify Razorpay Keys'}
+              </button>
+            </form>
+          </div>
         </>
       )}
     </div>

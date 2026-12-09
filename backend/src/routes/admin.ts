@@ -1,3 +1,5 @@
+import fs from 'fs';
+import path from 'path';
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
@@ -7,6 +9,7 @@ import { getAppSettings, updateAppSettings } from '../services/settingsService';
 import { ensureDeliveriesGeneratedForDate } from '../services/scheduleService';
 import { enforceLockoutForDate } from '../services/deliveryService';
 import { creditWallet, debitWallet, InsufficientBalanceError } from '../services/walletService';
+import { getRazorpayPublicStatus, testRazorpayConnection } from '../services/razorpayService';
 
 export const adminRouter = Router();
 
@@ -641,4 +644,69 @@ adminRouter.post('/admin/deliveries/reopen-missed', async (_req, res) => {
   });
 
   res.json({ success: true, reopenedCount: reopened.count, dateIST: todayIST });
+});
+
+function persistRazorpayEnvKeys(keyId: string, keySecret: string) {
+  const envPath = path.resolve(process.cwd(), '.env');
+  let lines: string[] = [];
+  if (fs.existsSync(envPath)) {
+    lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+  }
+  const updates: Record<string, string> = {
+    RAZORPAY_KEY_ID: `"${keyId}"`,
+    RAZORPAY_KEY_SECRET: `"${keySecret}"`,
+  };
+  for (const [varName, formattedVal] of Object.entries(updates)) {
+    const idx = lines.findIndex((l) => l.startsWith(`${varName}=`));
+    if (idx >= 0) {
+      lines[idx] = `${varName}=${formattedVal}`;
+    } else {
+      lines.push(`${varName}=${formattedVal}`);
+    }
+  }
+  fs.writeFileSync(envPath, lines.filter((l, i, arr) => i < arr.length - 1 || l !== '').join('\n') + '\n', 'utf8');
+}
+
+// Razorpay Gateway status, live connection test & key update
+adminRouter.get('/admin/razorpay/status', (_req, res) => {
+  res.json(getRazorpayPublicStatus());
+});
+
+adminRouter.post('/admin/razorpay/test', async (_req, res) => {
+  const status = getRazorpayPublicStatus();
+  const probe = await testRazorpayConnection();
+  res.json({ ...status, ...probe });
+});
+
+adminRouter.post('/admin/razorpay/keys', async (req, res) => {
+  const parsed = z
+    .object({
+      keyId: z
+        .string()
+        .trim()
+        .refine((v) => v.startsWith('rzp_test_') || v.startsWith('rzp_live_'), {
+          message: 'Key ID must start with rzp_test_ or rzp_live_',
+        }),
+      keySecret: z.string().trim().min(8, 'Key Secret must be at least 8 characters'),
+    })
+    .safeParse(req.body);
+
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid Razorpay keys',
+    });
+    return;
+  }
+
+  const { keyId, keySecret } = parsed.data;
+  process.env.RAZORPAY_KEY_ID = keyId;
+  process.env.RAZORPAY_KEY_SECRET = keySecret;
+  persistRazorpayEnvKeys(keyId, keySecret);
+
+  const probe = await testRazorpayConnection({ keyId, keySecret });
+  res.json({
+    saved: true,
+    ...getRazorpayPublicStatus(),
+    ...probe,
+  });
 });

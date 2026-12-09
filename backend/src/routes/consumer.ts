@@ -882,11 +882,14 @@ consumerRouter.post(
       .object({
         amountPaise: z.number().int().min(100).max(5000000),
         offerCode: z.string().optional(),
+        payerName: z.string().trim().min(2).max(100).optional(),
+        payerEmail: z.string().trim().email().max(120).optional(),
+        payerPhone: z.string().trim().regex(/^\d{10,15}$/).optional(),
       })
       .safeParse(req.body);
 
     if (!parsed.success) {
-      res.status(400).json({ error: 'Valid amountPaise is required', details: parsed.error.flatten() });
+      res.status(400).json({ error: 'Valid amountPaise and billing details are required', details: parsed.error.flatten() });
       return;
     }
 
@@ -895,6 +898,9 @@ consumerRouter.post(
         userId: req.authUser!.id,
         amountPaise: parsed.data.amountPaise,
         offerCode: parsed.data.offerCode,
+        payerName: parsed.data.payerName,
+        payerEmail: parsed.data.payerEmail,
+        payerPhone: parsed.data.payerPhone,
       });
       res.status(201).json(order);
     } catch (err) {

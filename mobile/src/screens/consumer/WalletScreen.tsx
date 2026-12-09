@@ -52,6 +52,7 @@ interface CheckoutOrder {
   keyId: string;
   mockMode: boolean;
   fallbackNotice?: string | null;
+  prefill?: { name: string; email: string; contact: string };
   bonusPaise: number;
   totalWalletCreditPaise: number;
   appliedOffer: { code: string; title: string; bonusPaise: number } | null;
@@ -71,6 +72,9 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
   const [initialLoading, setInitialLoading] = useState(true);
   const [amountRupees, setAmountRupees] = useState('2000');
   const [selectedOfferCode, setSelectedOfferCode] = useState<string>('BONUS100');
+  const [payerName, setPayerName] = useState(userName);
+  const [payerEmail, setPayerEmail] = useState('customer@worlidairy.in');
+  const [payerPhone, setPayerPhone] = useState(userPhone);
   const [checkoutOrder, setCheckoutOrder] = useState<CheckoutOrder | null>(null);
   const [payMethod, setPayMethod] = useState<'UPI' | 'CARD'>('UPI');
   const [upiId, setUpiId] = useState('success@razorpay');
@@ -131,6 +135,18 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
     if (rawAmount > 50000) return 'Maximum single recharge limit is ₹50,000.';
     return null;
   })();
+
+  const billingValidationError = (() => {
+    if (payerName.trim().length < 2) return 'Enter full name (at least 2 characters).';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payerEmail.trim())) {
+      return 'Enter a valid email address for Razorpay receipt.';
+    }
+    const cleanPhone = payerPhone.replace(/\D/g, '');
+    if (cleanPhone.length < 10 || cleanPhone.length > 15) {
+      return 'Enter a valid 10-digit mobile number.';
+    }
+    return null;
+  })();
   const eligibleRechargeOffers =
     data?.offers.filter(
       (o) =>
@@ -165,7 +181,11 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
         name: 'Worli Dairy',
         description: 'Prepaid Wallet Recharge',
         order_id: order.orderId,
-        prefill: { name: userName, contact: userPhone, email: 'customer@worlidairy.in' },
+        prefill: {
+          name: order.prefill?.name || payerName.trim(),
+          contact: order.prefill?.contact || payerPhone.replace(/\D/g, ''),
+          email: order.prefill?.email || payerEmail.trim(),
+        },
         theme: { color: '#1B6B3A' },
         handler: (response: {
           razorpay_order_id: string;
@@ -209,6 +229,10 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
       showToast(amountValidationError, 'error');
       return;
     }
+    if (billingValidationError) {
+      showToast(billingValidationError, 'error');
+      return;
+    }
     setCreating(true);
     try {
       await withLoading('Creating Razorpay order...', async () => {
@@ -217,6 +241,9 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
           body: JSON.stringify({
             amountPaise,
             offerCode: previewOffer?.code,
+            payerName: payerName.trim(),
+            payerEmail: payerEmail.trim(),
+            payerPhone: payerPhone.replace(/\D/g, ''),
           }),
         });
         if (Platform.OS === 'web' && !order.mockMode) {
@@ -272,7 +299,11 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
             name: "Worli Dairy",
             description: "Prepaid Wallet Recharge",
             order_id: "${checkoutOrder.orderId}",
-            prefill: { name: "${userName}", contact: "${userPhone}", email: "customer@worlidairy.in" },
+            prefill: ${JSON.stringify({
+              name: checkoutOrder.prefill?.name || payerName.trim(),
+              contact: checkoutOrder.prefill?.contact || payerPhone.replace(/\D/g, ''),
+              email: checkoutOrder.prefill?.email || payerEmail.trim(),
+            })},
             theme: { color: "#1B6B3A" },
             handler: function (response) {
               window.ReactNativeWebView.postMessage(JSON.stringify({ type: "SUCCESS", data: response }));
@@ -363,6 +394,35 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
         {amountValidationError && (
           <Text style={{ color: '#DC2626', fontSize: 12, fontWeight: '700' }}>
             {amountValidationError}
+          </Text>
+        )}
+
+        <Text style={styles.offerHeading}>Billing Details (sent to Razorpay Checkout)</Text>
+        <TextInput
+          value={payerName}
+          onChangeText={setPayerName}
+          placeholder="Full Name"
+          style={styles.input}
+        />
+        <TextInput
+          value={payerEmail}
+          onChangeText={setPayerEmail}
+          keyboardType="email-address"
+          autoCapitalize="none"
+          placeholder="Email for receipt"
+          style={styles.input}
+        />
+        <TextInput
+          value={payerPhone}
+          onChangeText={setPayerPhone}
+          keyboardType="phone-pad"
+          maxLength={12}
+          placeholder="10-digit mobile number"
+          style={styles.input}
+        />
+        {billingValidationError && (
+          <Text style={{ color: '#DC2626', fontSize: 12, fontWeight: '700' }}>
+            {billingValidationError}
           </Text>
         )}
 
@@ -499,6 +559,11 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
             <View style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom, 22) }]}>
               <Text style={styles.modalTitle}>Razorpay Test Mode Checkout</Text>
               <Text style={styles.offerSub}>Order ID: {checkoutOrder?.orderId}</Text>
+              <Text style={styles.offerSub}>
+                Payer: {checkoutOrder?.prefill?.name || payerName} ·{' '}
+                {checkoutOrder?.prefill?.contact || payerPhone} ·{' '}
+                {checkoutOrder?.prefill?.email || payerEmail}
+              </Text>
               {checkoutOrder?.fallbackNotice && (
                 <View style={styles.savingPreview}>
                   <Text style={styles.savingText}>{checkoutOrder.fallbackNotice}</Text>

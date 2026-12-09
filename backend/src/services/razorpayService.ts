@@ -21,17 +21,87 @@ function getRazorpayConfig() {
   return { keyId, keySecret, webhookSecret, allowTestFallback, isConfigured };
 }
 
+function maskKeyId(keyId: string): string {
+  if (!keyId) return 'Not configured';
+  if (keyId.length <= 12) return `${keyId.slice(0, 4)}****`;
+  return `${keyId.slice(0, 12)}...${keyId.slice(-4)}`;
+}
+
+export function getRazorpayPublicStatus() {
+  const { keyId, allowTestFallback, isConfigured } = getRazorpayConfig();
+  return {
+    configured: isConfigured,
+    keyIdMasked: maskKeyId(keyId),
+    mode: keyId.startsWith('rzp_live_') ? ('LIVE' as const) : ('TEST' as const),
+    allowTestFallback,
+  };
+}
+
+export async function testRazorpayConnection(overrideKeys?: { keyId: string; keySecret: string }) {
+  const cfg = getRazorpayConfig();
+  const keyId = (overrideKeys?.keyId ?? cfg.keyId).trim();
+  const keySecret = (overrideKeys?.keySecret ?? cfg.keySecret).trim();
+  const mode = keyId.startsWith('rzp_live_') ? ('LIVE' as const) : ('TEST' as const);
+  const keyIdMasked = maskKeyId(keyId);
+
+  if (!keyId || !keySecret) {
+    return {
+      connected: false,
+      keyIdMasked,
+      mode,
+      error: 'RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET are not configured.',
+    };
+  }
+
+  try {
+    const client = new Razorpay({ key_id: keyId, key_secret: keySecret });
+    const probe = await client.orders.create({
+      amount: 100,
+      currency: 'INR',
+      receipt: `wd_probe_${Date.now()}`,
+    });
+    return {
+      connected: true,
+      keyIdMasked,
+      mode,
+      probeOrderId: probe.id,
+      message: 'Connected to Razorpay API! Real Razorpay Checkout popup is active.',
+    };
+  } catch (err: unknown) {
+    const rpErr = err as { statusCode?: number; error?: { description?: string }; message?: string };
+    const detail = rpErr?.error?.description || rpErr?.message || 'Razorpay connection failed';
+    return {
+      connected: false,
+      keyIdMasked,
+      mode,
+      error: detail,
+    };
+  }
+}
+
 export async function createRazorpayRechargeOrder(input: {
   userId: string;
   amountPaise: number;
   offerCode?: string;
+  payerName?: string;
+  payerEmail?: string;
+  payerPhone?: string;
 }) {
   if (!Number.isInteger(input.amountPaise) || input.amountPaise < 100) {
     throw new RazorpayVerificationError('Minimum recharge amount is ₹1 (100 paise)');
   }
 
-  const offer = await calculateRechargeOffer(input.userId, input.amountPaise, input.offerCode);
+  const [offer, userRecord] = await Promise.all([
+    calculateRechargeOffer(input.userId, input.amountPaise, input.offerCode),
+    prisma.user.findUnique({
+      where: { id: input.userId },
+      select: { name: true, phone: true, email: true },
+    }),
+  ]);
   const bonusPaise = offer?.bonusPaise ?? 0;
+  const resolvedName = (input.payerName ?? userRecord?.name ?? 'Worli Dairy Customer').trim();
+  const resolvedEmail = (input.payerEmail ?? userRecord?.email ?? 'customer@worlidairy.in').trim();
+  const resolvedPhone = (input.payerPhone ?? userRecord?.phone ?? '').trim();
 
   const { keyId, keySecret, allowTestFallback, isConfigured } = getRazorpayConfig();
   let razorpayOrderId: string;
@@ -49,6 +119,9 @@ export async function createRazorpayRechargeOrder(input: {
         notes: {
           userId: input.userId,
           offerCode: offer?.code ?? '',
+          payerName: resolvedName,
+          payerEmail: resolvedEmail,
+          payerPhone: resolvedPhone,
         },
       });
       razorpayOrderId = rpOrder.id;
@@ -97,6 +170,11 @@ export async function createRazorpayRechargeOrder(input: {
     keyId: isConfigured && !mockMode ? keyId : 'rzp_test_mock_key',
     mockMode,
     fallbackNotice,
+    prefill: {
+      name: resolvedName,
+      email: resolvedEmail,
+      contact: resolvedPhone,
+    },
     appliedOffer: offer,
     bonusPaise,
     totalWalletCreditPaise: orderRecord.amountPaise + bonusPaise,
