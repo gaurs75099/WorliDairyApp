@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
 const TOKEN_STORAGE_KEY = '@worli_auth_token';
@@ -9,8 +10,22 @@ export function getDefaultApiUrl(): string {
   if (envUrl && envUrl.trim().length > 0) {
     return envUrl.trim().replace(/\/$/, '');
   }
-  if (Platform.OS === 'android') {
-    return 'http://10.0.2.2:4000/api';
+  if (Platform.OS !== 'web') {
+    const manifest2Host = (
+      Constants as unknown as {
+        manifest2?: { extra?: { expoGo?: { debuggerHost?: string } } };
+      }
+    ).manifest2?.extra?.expoGo?.debuggerHost;
+    const hostUri = Constants.expoConfig?.hostUri || manifest2Host;
+    if (hostUri) {
+      const host = hostUri.split(':')[0];
+      if (host && host !== 'localhost' && host !== '127.0.0.1') {
+        return `http://${host}:4000/api`;
+      }
+    }
+    if (Platform.OS === 'android') {
+      return 'http://10.0.2.2:4000/api';
+    }
   }
   return 'http://localhost:4000/api';
 }
