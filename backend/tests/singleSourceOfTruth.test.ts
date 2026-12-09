@@ -314,4 +314,50 @@ describe('Single Source of Truth, Offline Sync & Server Lockout Integration', ()
     const customer = await prisma.user.findUniqueOrThrow({ where: { id: consumerId } });
     expect(customer.walletBalancePaise).toBe(50000);
   });
+
+  it('allows admin to extend riderLockoutTime and reopen missed-window stops for daytime testing', async () => {
+    const todayIST = getISTDateString();
+    await prisma.appSettings.update({
+      where: { id: 1 },
+      data: { orderCutoffTime: '23:59', riderLockoutTime: '00:00' },
+    });
+
+    await ensureDeliveriesGeneratedForDate(todayIST);
+    const lockedRoute = await request(app)
+      .get('/api/rider/route')
+      .set('Authorization', `Bearer ${riderToken}`);
+    expect(lockedRoute.status).toBe(200);
+    expect(lockedRoute.body.isLockedOut).toBe(true);
+    expect(lockedRoute.body.stops[0].status).toBe('NOT_DELIVERED');
+    expect(lockedRoute.body.stops[0].notDeliveredReason).toBe('missed delivery window');
+
+    // Admin extends lockout to 23:59 and reopens missed stops
+    const reopenRes = await request(app)
+      .patch('/api/admin/settings')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ riderLockoutTime: '23:59', reopenMissedToday: true });
+    expect(reopenRes.status).toBe(200);
+    expect(reopenRes.body.reopenedCount).toBe(1);
+
+    const openRoute = await request(app)
+      .get('/api/rider/route')
+      .set('Authorization', `Bearer ${riderToken}`);
+    expect(openRoute.body.isLockedOut).toBe(false);
+    expect(openRoute.body.stops[0].status).toBe('PENDING');
+
+    const markRes = await request(app)
+      .post(`/api/rider/deliveries/${openRoute.body.stops[0].id}/action`)
+      .set('Authorization', `Bearer ${riderToken}`)
+      .send({
+        action: 'DELIVERED',
+        proofLat: 12.9716,
+        proofLng: 77.6412,
+        idempotencyKey: 'reopen-mark-1',
+      });
+    expect(markRes.status).toBe(200);
+    expect(markRes.body.delivery.status).toBe('DELIVERED');
+
+    const customerAfter = await prisma.user.findUniqueOrThrow({ where: { id: consumerId } });
+    expect(customerAfter.walletBalancePaise).toBe(38000);
+  });
 });

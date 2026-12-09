@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Save, CheckCircle2 } from 'lucide-react';
+import { Save, CheckCircle2, PlayCircle, ShieldCheck } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 
 interface Settings {
@@ -16,7 +16,7 @@ export function SettingsPage() {
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [savedBanner, setSavedBanner] = useState(false);
+  const [savedMessage, setSavedMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -29,16 +29,42 @@ export function SettingsPage() {
     e.preventDefault();
     setSaving(true);
     setError(null);
-    setSavedBanner(false);
+    setSavedMessage(null);
     try {
-      const res = await apiFetch<{ settings: Settings }>('/admin/settings', {
+      const res = await apiFetch<{ settings: Settings; reopenedCount?: number }>('/admin/settings', {
         method: 'PATCH',
-        body: JSON.stringify(settings),
+        body: JSON.stringify({ ...settings, reopenMissedToday: true }),
       });
       setSettings(res.settings);
-      setSavedBanner(true);
+      setSavedMessage(
+        res.reopenedCount
+          ? `Settings saved and ${res.reopenedCount} missed-window stop(s) reopened for today.`
+          : 'Settings saved and enforced immediately on the server.'
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save settings');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function applyPreset(preset: Partial<Settings> & { reopenMissedToday?: boolean }, msg: string) {
+    setSaving(true);
+    setError(null);
+    setSavedMessage(null);
+    try {
+      const res = await apiFetch<{ settings: Settings; reopenedCount?: number }>('/admin/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(preset),
+      });
+      setSettings(res.settings);
+      setSavedMessage(
+        res.reopenedCount
+          ? `${msg} Reopened ${res.reopenedCount} stop(s) for riders.`
+          : msg
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to apply preset');
     } finally {
       setSaving(false);
     }
@@ -56,10 +82,50 @@ export function SettingsPage() {
       {loading ? (
         <div className="p-8 text-slate-500">Loading settings...</div>
       ) : (
-        <form
-          onSubmit={handleSave}
-          className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5"
-        >
+        <>
+          <div className="bg-emerald-50/70 rounded-2xl border border-emerald-200 p-5 space-y-3">
+            <div className="text-sm font-bold text-emerald-950">
+              Quick Shift Controls (For Daytime Delivery Testing)
+            </div>
+            <p className="text-xs text-emerald-900">
+              Morning routes lock at 07:00 IST. Use these 1-click presets to reopen today&apos;s stops for marking deliveries during testing, then restore strict 07:00 IST lockout anytime.
+            </p>
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  applyPreset(
+                    { riderLockoutTime: '23:59', reopenMissedToday: true },
+                    'Delivery shift opened until 23:59 IST!'
+                  )
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#1B6B3A] hover:bg-[#15552E] text-white text-xs font-semibold"
+              >
+                <PlayCircle className="w-4 h-4" />
+                Open Today&apos;s Shift (23:59) &amp; Reopen Stops
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  applyPreset(
+                    { orderCutoffTime: '20:00', riderLockoutTime: '07:00' },
+                    'Production rules restored (Cutoff 20:00 · Lockout 07:00).'
+                  )
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                Restore Strict Rules (20:00 / 07:00)
+              </button>
+            </div>
+          </div>
+
+          <form
+            onSubmit={handleSave}
+            className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5"
+          >
           <div>
             <label className="block text-sm font-semibold text-slate-800 mb-1">
               Nightly Order Cutoff Time (HH:MM IST)
@@ -115,10 +181,10 @@ export function SettingsPage() {
           </div>
 
           {error && <div className="p-3 rounded-xl bg-red-50 text-red-700 text-xs">{error}</div>}
-          {savedBanner && (
+          {savedMessage && (
             <div className="p-3 rounded-xl bg-emerald-50 text-emerald-800 text-xs font-semibold flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4" />
-              Settings saved and enforced immediately on the server.
+              {savedMessage}
             </div>
           )}
 
@@ -131,6 +197,7 @@ export function SettingsPage() {
             {saving ? 'Saving...' : 'Save Settings'}
           </button>
         </form>
+        </>
       )}
     </div>
   );

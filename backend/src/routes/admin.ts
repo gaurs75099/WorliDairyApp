@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { authenticate, requireRole } from '../middleware/auth';
-import { addDaysIST, getISTDateString, getOrderCutoffStatus } from '../utils/istTime';
+import { addDaysIST, getISTDateString, getOrderCutoffStatus, isAfterRiderLockout } from '../utils/istTime';
 import { getAppSettings, updateAppSettings } from '../services/settingsService';
 import { ensureDeliveriesGeneratedForDate } from '../services/scheduleService';
 import { enforceLockoutForDate } from '../services/deliveryService';
@@ -576,6 +576,7 @@ adminRouter.patch('/admin/settings', async (req, res) => {
       orderCutoffTime: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/).optional(),
       riderLockoutTime: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/).optional(),
       lowBalanceDaysThreshold: z.number().int().min(1).max(30).optional(),
+      reopenMissedToday: z.boolean().optional(),
     })
     .safeParse(req.body);
 
@@ -584,6 +585,54 @@ adminRouter.patch('/admin/settings', async (req, res) => {
     return;
   }
 
-  const settings = await updateAppSettings(parsed.data);
-  res.json({ settings });
+  const { reopenMissedToday, ...settingsInput } = parsed.data;
+  const settings = await updateAppSettings(settingsInput);
+
+  let reopenedCount = 0;
+  if (reopenMissedToday && !isAfterRiderLockout(settings.riderLockoutTime)) {
+    const todayIST = getISTDateString();
+    const reopened = await prisma.delivery.updateMany({
+      where: {
+        deliveryDate: todayIST,
+        status: 'NOT_DELIVERED',
+        notDeliveredReason: 'missed delivery window',
+        charged: false,
+      },
+      data: {
+        status: 'PENDING',
+        notDeliveredReason: null,
+      },
+    });
+    reopenedCount = reopened.count;
+  }
+
+  res.json({ settings, reopenedCount });
+});
+
+// Reopen today's missed-window stops when riderLockoutTime has been extended for testing
+adminRouter.post('/admin/deliveries/reopen-missed', async (_req, res) => {
+  const settings = await getAppSettings();
+  const todayIST = getISTDateString();
+
+  if (isAfterRiderLockout(settings.riderLockoutTime)) {
+    res.status(400).json({
+      error: `Current IST time is still past riderLockoutTime (${settings.riderLockoutTime}). Extend riderLockoutTime first.`,
+    });
+    return;
+  }
+
+  const reopened = await prisma.delivery.updateMany({
+    where: {
+      deliveryDate: todayIST,
+      status: 'NOT_DELIVERED',
+      notDeliveredReason: 'missed delivery window',
+      charged: false,
+    },
+    data: {
+      status: 'PENDING',
+      notDeliveredReason: null,
+    },
+  });
+
+  res.json({ success: true, reopenedCount: reopened.count, dateIST: todayIST });
 });

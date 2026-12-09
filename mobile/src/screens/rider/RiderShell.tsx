@@ -314,9 +314,20 @@ export function RiderShell({ user, onLogout }: Props) {
                 : 'Loading route...'}
             </Text>
           </View>
-          <TouchableOpacity onPress={onLogout} style={styles.logoutBtn}>
-            <Text style={styles.logoutText}>Sign Out</Text>
-          </TouchableOpacity>
+          <View style={styles.headerActions}>
+            <TouchableOpacity
+              onPress={() => {
+                loadRoute();
+                showToast('Refreshing route from server...', 'info');
+              }}
+              style={styles.refreshBtn}
+            >
+              <Text style={styles.refreshBtnText}>↻</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={onLogout} style={styles.logoutBtn}>
+              <Text style={styles.logoutText}>Sign Out</Text>
+            </TouchableOpacity>
+          </View>
         </View>
       </View>
 
@@ -324,7 +335,7 @@ export function RiderShell({ user, onLogout }: Props) {
       {routeData?.isLockedOut && (
         <View style={styles.lockoutBanner}>
           <Text style={styles.lockoutText}>
-            🔒 7:00 AM IST LOCKOUT ACTIVE — No deliveries can be marked Delivered. Open stops closed as missed delivery window.
+            🔒 {routeData.lockoutTime} IST LOCKOUT ACTIVE — Open stops closed as missed delivery window. (For daytime testing, open shift in Admin → Settings.)
           </Text>
         </View>
       )}
@@ -489,6 +500,7 @@ export function RiderShell({ user, onLogout }: Props) {
                         setProofPhoto(null);
                         setGpsCoords(null);
                         setBottlesCollected(0);
+                        captureGps(stop);
                       }}
                     >
                       <Text style={styles.deliverBtnText}>✓ Mark Delivered</Text>
@@ -647,6 +659,14 @@ const styles = StyleSheet.create({
   headerTitleCol: { flex: 1, marginRight: 10 },
   headerTitle: { fontSize: 18, fontWeight: '800', color: '#F8FAFC' },
   headerSub: { fontSize: 11, color: '#94A3B8', marginTop: 2 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 },
+  refreshBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#334155',
+  },
+  refreshBtnText: { color: '#F8FAFC', fontSize: 13, fontWeight: '800' },
   logoutBtn: {
     paddingHorizontal: 12,
     paddingVertical: 6,
