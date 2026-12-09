@@ -118,7 +118,18 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
     setRefreshing(false);
   }
 
-  const amountPaise = Math.round(Number(amountRupees || 0) * 100);
+  const rawAmount = Number(amountRupees.trim());
+  const amountPaise = Number.isFinite(rawAmount) ? Math.round(rawAmount * 100) : 0;
+  const amountValidationError = (() => {
+    const trimmed = amountRupees.trim();
+    if (!trimmed) return 'Please enter a recharge amount.';
+    if (!/^\d+(\.\d{1,2})?$/.test(trimmed) || !Number.isFinite(rawAmount)) {
+      return 'Enter a valid numeric amount in ₹.';
+    }
+    if (rawAmount < 10) return 'Minimum recharge amount is ₹10.';
+    if (rawAmount > 50000) return 'Maximum single recharge limit is ₹50,000.';
+    return null;
+  })();
   const eligibleRechargeOffers =
     data?.offers.filter(
       (o) =>
@@ -176,8 +187,8 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
   }
 
   async function startRecharge() {
-    if (amountPaise < 100) {
-      showToast('Minimum recharge amount is ₹1.', 'error');
+    if (amountValidationError) {
+      showToast(amountValidationError, 'error');
       return;
     }
     setCreating(true);
@@ -321,9 +332,14 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
           value={amountRupees}
           onChangeText={setAmountRupees}
           keyboardType="numeric"
-          placeholder="Enter amount in ₹"
+          placeholder="Enter amount in ₹ (10 - 50,000)"
           style={styles.input}
         />
+        {amountValidationError && (
+          <Text style={{ color: '#DC2626', fontSize: 12, fontWeight: '700' }}>
+            {amountValidationError}
+          </Text>
+        )}
 
         {eligibleRechargeOffers.length > 0 && (
           <View style={styles.offerSelectBox}>

@@ -59,6 +59,8 @@ model Product {
   description     String?
   imageUrl        String?
   usesGlassBottle Boolean  @default(false)
+  stockQty        Int      @default(50)
+  maxOrderQty     Int      @default(10)
   isActive        Boolean  @default(true)
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt

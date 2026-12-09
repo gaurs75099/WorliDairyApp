@@ -360,4 +360,119 @@ describe('Single Source of Truth, Offline Sync & Server Lockout Integration', ()
     const customerAfter = await prisma.user.findUniqueOrThrow({ where: { id: consumerId } });
     expect(customerAfter.walletBalancePaise).toBe(38000);
   });
+
+  it('rejects out-of-stock bookings and enforces stockQty and maxOrderQty limits across subscriptions and add-ons', async () => {
+    await prisma.appSettings.update({
+      where: { id: 1 },
+      data: { orderCutoffTime: '23:59', riderLockoutTime: '07:00' },
+    });
+    const tomorrowIST = getISTDateString(new Date(Date.now() + 86_400_000));
+
+    // Create an out-of-stock product and a low-stock product via admin API
+    const oosRes = await request(app)
+      .post('/api/admin/products')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Spiced Chaas Test',
+        unit: '500 ml',
+        pricePaise: 3500,
+        category: 'BUTTERMILK',
+        stockQty: 0,
+        maxOrderQty: 6,
+      });
+    expect(oosRes.status).toBe(201);
+    const oosProductId = oosRes.body.product.id as string;
+
+    const lowRes = await request(app)
+      .post('/api/admin/products')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: 'Bilona Ghee Test',
+        unit: '500 ml',
+        pricePaise: 65000,
+        category: 'GHEE',
+        stockQty: 3,
+        maxOrderQty: 5,
+      });
+    expect(lowRes.status).toBe(201);
+    const lowProductId = lowRes.body.product.id as string;
+
+    // 1. Cannot subscribe or book one-time add-on for out-of-stock product
+    const oosSub = await request(app)
+      .post('/api/consumer/subscriptions')
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({
+        productId: oosProductId,
+        quantity: 1,
+        frequency: 'DAILY',
+        startDate: tomorrowIST,
+      });
+    expect(oosSub.status).toBe(400);
+    expect(oosSub.body.error).toMatch(/out of stock/i);
+
+    const oosAddon = await request(app)
+      .post('/api/consumer/addons')
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({
+        productId: oosProductId,
+        quantity: 1,
+        deliveryDate: tomorrowIST,
+      });
+    expect(oosAddon.status).toBe(400);
+    expect(oosAddon.body.error).toMatch(/out of stock/i);
+
+    // 2. Cannot subscribe with quantity > available stockQty (3)
+    const overSub = await request(app)
+      .post('/api/consumer/subscriptions')
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({
+        productId: lowProductId,
+        quantity: 4,
+        frequency: 'DAILY',
+        startDate: tomorrowIST,
+      });
+    expect(overSub.status).toBe(400);
+    expect(overSub.body.error).toMatch(/Only 3 unit\(s\)/i);
+
+    // 3. Valid subscription with qty 2 succeeds, then updating qty to 4 fails
+    const validSub = await request(app)
+      .post('/api/consumer/subscriptions')
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({
+        productId: lowProductId,
+        quantity: 2,
+        frequency: 'DAILY',
+        startDate: tomorrowIST,
+      });
+    expect(validSub.status).toBe(201);
+
+    const overPatch = await request(app)
+      .patch(`/api/consumer/subscriptions/${validSub.body.subscription.id}`)
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({ quantity: 4 });
+    expect(overPatch.status).toBe(400);
+    expect(overPatch.body.error).toMatch(/Only 3 unit\(s\)/i);
+
+    // 4. Add-ons check cumulative quantity on the same delivery date (2 succeeds, +2 rejects because 2+2 > 3)
+    const addon1 = await request(app)
+      .post('/api/consumer/addons')
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({
+        productId: lowProductId,
+        quantity: 2,
+        deliveryDate: tomorrowIST,
+      });
+    expect(addon1.status).toBe(201);
+
+    const addon2 = await request(app)
+      .post('/api/consumer/addons')
+      .set('Authorization', `Bearer ${consumerToken}`)
+      .send({
+        productId: lowProductId,
+        quantity: 2,
+        deliveryDate: tomorrowIST,
+      });
+    expect(addon2.status).toBe(400);
+    expect(addon2.body.error).toMatch(/already booked 2 unit\(s\)/i);
+  });
 });

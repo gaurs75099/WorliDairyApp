@@ -104,6 +104,8 @@ adminRouter.post('/admin/products', async (req, res) => {
       category: z.enum(['MILK', 'CURD', 'PANEER', 'GHEE', 'BUTTER', 'BUTTERMILK']),
       description: z.string().optional(),
       usesGlassBottle: z.boolean().optional(),
+      stockQty: z.number().int().min(0).max(10000).optional(),
+      maxOrderQty: z.number().int().min(1).max(100).optional(),
       isActive: z.boolean().optional(),
     })
     .safeParse(req.body);
@@ -121,6 +123,8 @@ adminRouter.post('/admin/products', async (req, res) => {
       category: parsed.data.category,
       description: parsed.data.description?.trim() ?? null,
       usesGlassBottle: parsed.data.usesGlassBottle ?? false,
+      stockQty: parsed.data.stockQty ?? 50,
+      maxOrderQty: parsed.data.maxOrderQty ?? 10,
       isActive: parsed.data.isActive ?? true,
     },
   });
@@ -136,6 +140,8 @@ adminRouter.patch('/admin/products/:id', async (req, res) => {
       category: z.enum(['MILK', 'CURD', 'PANEER', 'GHEE', 'BUTTER', 'BUTTERMILK']).optional(),
       description: z.string().nullable().optional(),
       usesGlassBottle: z.boolean().optional(),
+      stockQty: z.number().int().min(0).max(10000).optional(),
+      maxOrderQty: z.number().int().min(1).max(100).optional(),
       isActive: z.boolean().optional(),
     })
     .safeParse(req.body);

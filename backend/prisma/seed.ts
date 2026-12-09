@@ -50,6 +50,8 @@ async function seed() {
       category: 'MILK',
       description: 'Farm-fresh A1/A2 farm cow milk delivered chilled before 7 AM.',
       usesGlassBottle: true,
+      stockQty: 80,
+      maxOrderQty: 10,
     },
     {
       name: 'A2 Gir Cow Milk',
@@ -58,6 +60,8 @@ async function seed() {
       category: 'MILK',
       description: 'Single-origin Gir cow A2 milk in returnable glass bottle.',
       usesGlassBottle: true,
+      stockQty: 50,
+      maxOrderQty: 8,
     },
     {
       name: 'Creamy Buffalo Milk',
@@ -66,6 +70,8 @@ async function seed() {
       category: 'MILK',
       description: 'Rich, thick buffalo milk ideal for curd and filter coffee.',
       usesGlassBottle: true,
+      stockQty: 45,
+      maxOrderQty: 8,
     },
     {
       name: 'Farm Fresh Curd',
@@ -74,6 +80,8 @@ async function seed() {
       category: 'CURD',
       description: 'Thick, probiotic clay-pot style curd set fresh overnight.',
       usesGlassBottle: false,
+      stockQty: 30,
+      maxOrderQty: 6,
     },
     {
       name: 'Malai Paneer',
@@ -82,6 +90,8 @@ async function seed() {
       category: 'PANEER',
       description: 'Soft, preservative-free cottage cheese pressed every morning.',
       usesGlassBottle: false,
+      stockQty: 25,
+      maxOrderQty: 5,
     },
     {
       name: 'Bilona Cow Ghee',
@@ -90,6 +100,8 @@ async function seed() {
       category: 'GHEE',
       description: 'Slow-churned cultured cow ghee made via traditional bilona method.',
       usesGlassBottle: true,
+      stockQty: 3,
+      maxOrderQty: 2,
     },
     {
       name: 'Cultured White Butter',
@@ -98,6 +110,8 @@ async function seed() {
       category: 'BUTTER',
       description: 'Unsalted fresh makkhan churned from cultured cream.',
       usesGlassBottle: false,
+      stockQty: 4,
+      maxOrderQty: 3,
     },
     {
       name: 'Spiced Buttermilk',
@@ -106,6 +120,8 @@ async function seed() {
       category: 'BUTTERMILK',
       description: 'Refreshing chaas tempered with roasted jeera and curry leaves.',
       usesGlassBottle: true,
+      stockQty: 0,
+      maxOrderQty: 6,
     },
   ];
 

@@ -27,6 +27,23 @@ import {
 
 export const consumerRouter = Router();
 
+function validateProductStock(
+  product: { name: string; stockQty: number; maxOrderQty: number },
+  requestedQty: number
+): string | null {
+  if (product.stockQty <= 0) {
+    return `${product.name} is currently out of stock and cannot be booked.`;
+  }
+  const maxAllowed = Math.min(product.stockQty, product.maxOrderQty);
+  if (requestedQty > maxAllowed) {
+    if (product.stockQty <= product.maxOrderQty) {
+      return `Only ${product.stockQty} unit(s) of ${product.name} left in stock. Please reduce quantity to ${product.stockQty} or less.`;
+    }
+    return `Maximum ${product.maxOrderQty} unit(s) of ${product.name} allowed per order.`;
+  }
+  return null;
+}
+
 // Public product catalogue (active products)
 consumerRouter.get('/products', async (_req, res) => {
   const products = await prisma.product.findMany({
@@ -121,7 +138,7 @@ consumerRouter.post('/consumer/subscriptions', authenticate, requireRole('CONSUM
   const parsed = z
     .object({
       productId: z.string().min(1),
-      quantity: z.number().int().min(1).max(20),
+      quantity: z.number().int().min(1).max(100),
       frequency: z.enum(['DAILY', 'ALTERNATE_DAYS', 'WEEKDAYS']),
       weekdays: z.array(z.number().int().min(0).max(6)).optional(),
       startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -147,6 +164,12 @@ consumerRouter.post('/consumer/subscriptions', authenticate, requireRole('CONSUM
   const product = await prisma.product.findUnique({ where: { id: parsed.data.productId } });
   if (!product || !product.isActive) {
     res.status(404).json({ error: 'Product not found or inactive' });
+    return;
+  }
+
+  const stockError = validateProductStock(product, parsed.data.quantity);
+  if (stockError) {
+    res.status(400).json({ error: stockError, stockQty: product.stockQty, maxOrderQty: product.maxOrderQty });
     return;
   }
 
@@ -193,7 +216,7 @@ consumerRouter.post('/consumer/subscriptions', authenticate, requireRole('CONSUM
 consumerRouter.patch('/consumer/subscriptions/:id', authenticate, requireRole('CONSUMER'), async (req, res) => {
   const parsed = z
     .object({
-      quantity: z.number().int().min(1).max(20).optional(),
+      quantity: z.number().int().min(1).max(100).optional(),
       frequency: z.enum(['DAILY', 'ALTERNATE_DAYS', 'WEEKDAYS']).optional(),
       weekdays: z.array(z.number().int().min(0).max(6)).optional(),
       pauseStartDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
@@ -207,10 +230,26 @@ consumerRouter.patch('/consumer/subscriptions/:id', authenticate, requireRole('C
     return;
   }
 
-  const existing = await prisma.subscription.findUnique({ where: { id: String(req.params.id) } });
+  const existing = await prisma.subscription.findUnique({
+    where: { id: String(req.params.id) },
+    include: { product: true },
+  });
   if (!existing || existing.userId !== req.authUser!.id) {
     res.status(404).json({ error: 'Subscription not found' });
     return;
+  }
+
+  if (parsed.data.quantity !== undefined || (parsed.data.status === 'ACTIVE' && existing.status !== 'ACTIVE')) {
+    const qtyToValidate = parsed.data.quantity ?? existing.quantity;
+    const stockError = validateProductStock(existing.product, qtyToValidate);
+    if (stockError) {
+      res.status(400).json({
+        error: stockError,
+        stockQty: existing.product.stockQty,
+        maxOrderQty: existing.product.maxOrderQty,
+      });
+      return;
+    }
   }
 
   const settings = await getAppSettings();
@@ -299,7 +338,7 @@ consumerRouter.post('/consumer/subscriptions/:id/skip', authenticate, requireRol
     .object({
       deliveryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       action: z.enum(['SKIP', 'UNSKIP', 'QUANTITY_CHANGE']).default('SKIP'),
-      quantity: z.number().int().min(1).max(20).optional(),
+      quantity: z.number().int().min(1).max(100).optional(),
     })
     .safeParse(req.body);
 
@@ -308,10 +347,25 @@ consumerRouter.post('/consumer/subscriptions/:id/skip', authenticate, requireRol
     return;
   }
 
-  const sub = await prisma.subscription.findUnique({ where: { id: String(req.params.id) } });
+  const sub = await prisma.subscription.findUnique({
+    where: { id: String(req.params.id) },
+    include: { product: true },
+  });
   if (!sub || sub.userId !== req.authUser!.id) {
     res.status(404).json({ error: 'Subscription not found' });
     return;
+  }
+
+  if (parsed.data.action === 'QUANTITY_CHANGE') {
+    const stockError = validateProductStock(sub.product, parsed.data.quantity ?? 1);
+    if (stockError) {
+      res.status(400).json({
+        error: stockError,
+        stockQty: sub.product.stockQty,
+        maxOrderQty: sub.product.maxOrderQty,
+      });
+      return;
+    }
   }
 
   const targetDate = parsed.data.deliveryDate ?? cutoffStatus.tomorrowIST;
@@ -387,7 +441,7 @@ consumerRouter.post('/consumer/addons', authenticate, requireRole('CONSUMER'), a
   const parsed = z
     .object({
       productId: z.string().min(1),
-      quantity: z.number().int().min(1).max(20).default(1),
+      quantity: z.number().int().min(1).max(100).default(1),
       deliveryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
     })
     .safeParse(req.body);
@@ -416,6 +470,28 @@ consumerRouter.post('/consumer/addons', authenticate, requireRole('CONSUMER'), a
   const product = await prisma.product.findUnique({ where: { id: parsed.data.productId } });
   if (!product || !product.isActive) {
     res.status(404).json({ error: 'Product not found or inactive' });
+    return;
+  }
+
+  const existingAddons = await prisma.oneTimeAddon.aggregate({
+    where: {
+      userId: req.authUser!.id,
+      productId: product.id,
+      deliveryDate: targetDate,
+      status: 'ACTIVE',
+    },
+    _sum: { quantity: true },
+  });
+  const existingQty = existingAddons._sum.quantity ?? 0;
+  const totalRequestedQty = existingQty + parsed.data.quantity;
+
+  const stockError = validateProductStock(product, totalRequestedQty);
+  if (stockError) {
+    const detailedError =
+      existingQty > 0 && product.stockQty > 0
+        ? `You already booked ${existingQty} unit(s) for ${targetDate}. ${stockError}`
+        : stockError;
+    res.status(400).json({ error: detailedError, stockQty: product.stockQty, maxOrderQty: product.maxOrderQty });
     return;
   }
 

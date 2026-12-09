@@ -42,6 +42,13 @@ interface Props {
   onRefresh: () => void;
 }
 
+function isValidYmdDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 const INSTRUCTION_PRESETS = [
   'Leave at the door',
   'Ring the bell',
@@ -56,15 +63,18 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
   const [calendarDays, setCalendarDays] = useState<CalendarDay[]>([]);
   const [complaints, setComplaints] = useState<Complaint[]>([]);
   const [instructions, setInstructions] = useState(homeData.user.deliveryInstructions ?? '');
+  const [instrError, setInstrError] = useState<string | null>(null);
   const [savingInstr, setSavingInstr] = useState(false);
 
   const [pauseModalSubId, setPauseModalSubId] = useState<string | null>(null);
   const [pauseStart, setPauseStart] = useState(homeData.cutoffStatus.earliestEditableDate);
   const [pauseEnd, setPauseEnd] = useState(homeData.cutoffStatus.dayAfterTomorrowIST);
+  const [pauseError, setPauseError] = useState<string | null>(null);
 
   const [complaintModal, setComplaintModal] = useState(false);
   const [compCategory, setCompCategory] = useState<'SPOILT' | 'LEAKED' | 'MISSED_DELIVERY'>('LEAKED');
   const [compDesc, setCompDesc] = useState('');
+  const [compError, setCompError] = useState<string | null>(null);
   const [compPhoto, setCompPhoto] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -111,11 +121,31 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
     }
   }
 
-  async function handleChangeQuantity(subId: string, nextQty: number) {
+  async function handleChangeQuantity(
+    sub: HomeData['subscriptions'][number],
+    nextQty: number
+  ) {
     if (nextQty < 1) return;
+    const stock = sub.product.stockQty ?? 50;
+    const maxOrder = sub.product.maxOrderQty ?? 10;
+    const maxAllowed = Math.max(0, Math.min(stock, maxOrder));
+
+    if (stock <= 0) {
+      showToast(`${sub.product.name} is currently out of stock and cannot be increased.`, 'error');
+      return;
+    }
+    if (nextQty > maxAllowed) {
+      const msg =
+        stock <= maxOrder
+          ? `Only ${stock} unit(s) of ${sub.product.name} left in stock.`
+          : `Maximum ${maxOrder} unit(s) of ${sub.product.name} allowed per order.`;
+      showToast(msg, 'error');
+      return;
+    }
+
     try {
       await withLoading('Updating quantity...', async () => {
-        const res = await apiRequest<{ notice: string }>(`/consumer/subscriptions/${subId}`, {
+        const res = await apiRequest<{ notice: string }>(`/consumer/subscriptions/${sub.id}`, {
           method: 'PATCH',
           body: JSON.stringify({ quantity: nextQty }),
         });
@@ -129,6 +159,24 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
 
   async function handleSavePause() {
     if (!pauseModalSubId) return;
+    setPauseError(null);
+    const start = pauseStart.trim();
+    const end = pauseEnd.trim();
+    const earliest = homeData.cutoffStatus.earliestEditableDate;
+
+    if (!isValidYmdDate(start) || !isValidYmdDate(end)) {
+      setPauseError('Please enter valid dates in YYYY-MM-DD format.');
+      return;
+    }
+    if (start < earliest) {
+      setPauseError(`Pause start date cannot be earlier than ${earliest}.`);
+      return;
+    }
+    if (end < start) {
+      setPauseError('Pause end date must be on or after the start date.');
+      return;
+    }
+
     try {
       await withLoading('Scheduling vacation pause...', async () => {
         const res = await apiRequest<{ notice: string }>(
@@ -136,8 +184,8 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
           {
             method: 'PATCH',
             body: JSON.stringify({
-              pauseStartDate: pauseStart,
-              pauseEndDate: pauseEnd,
+              pauseStartDate: start,
+              pauseEndDate: end,
             }),
           }
         );
@@ -146,7 +194,9 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
         onRefresh();
       });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Invalid vacation dates', 'error');
+      const msg = err instanceof Error ? err.message : 'Invalid vacation dates';
+      setPauseError(msg);
+      showToast(msg, 'error');
     }
   }
 
@@ -166,18 +216,31 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
   }
 
   async function handleSaveInstructions() {
+    setInstrError(null);
+    const cleaned = instructions.trim();
+    if (!cleaned) {
+      setInstrError('Please enter or select a delivery instruction before saving.');
+      return;
+    }
+    if (cleaned.length > 300) {
+      setInstrError('Delivery instructions must be 300 characters or less.');
+      return;
+    }
+
     setSavingInstr(true);
     try {
       await withLoading('Saving delivery instructions...', async () => {
         await apiRequest('/consumer/instructions', {
           method: 'PATCH',
-          body: JSON.stringify({ deliveryInstructions: instructions }),
+          body: JSON.stringify({ deliveryInstructions: cleaned }),
         });
         showToast('Delivery instructions updated for your rider.', 'success');
         onRefresh();
       });
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Failed to save instructions', 'error');
+      const msg = err instanceof Error ? err.message : 'Failed to save instructions';
+      setInstrError(msg);
+      showToast(msg, 'error');
     } finally {
       setSavingInstr(false);
     }
@@ -198,8 +261,16 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
   }
 
   async function submitComplaint() {
-    if (compDesc.trim().length < 5) {
-      showToast('Please enter at least 5 characters describing the issue.', 'error');
+    setCompError(null);
+    const cleaned = compDesc.trim();
+    if (cleaned.length < 5) {
+      const msg = 'Please enter at least 5 characters describing the issue.';
+      setCompError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+    if (cleaned.length > 500) {
+      setCompError('Description cannot exceed 500 characters.');
       return;
     }
     try {
@@ -208,12 +279,13 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
           method: 'POST',
           body: JSON.stringify({
             category: compCategory,
-            description: compDesc.trim(),
+            description: cleaned,
             photoUrl: compPhoto ?? undefined,
           }),
         });
         setComplaintModal(false);
         setCompDesc('');
+        setCompError(null);
         setCompPhoto(null);
         showToast(
           res.message || 'Complaint submitted! Ops team will review & issue refund if eligible.',
@@ -238,59 +310,75 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
           <Text style={styles.mutedText}>No active subscriptions. Visit Catalogue to start one.</Text>
         </View>
       ) : (
-        homeData.subscriptions.map((sub) => (
-          <View key={sub.id} style={styles.card}>
-            <View style={styles.rowBetween}>
-              <View>
-                <Text style={styles.subTitle}>
-                  {sub.product.name} ({sub.product.unit})
-                </Text>
-                <Text style={styles.mutedText}>Frequency: {sub.frequency}</Text>
+        homeData.subscriptions.map((sub) => {
+          const stockQty = sub.product.stockQty ?? 50;
+          const maxOrderQty = sub.product.maxOrderQty ?? 10;
+          const maxAllowed = Math.max(0, Math.min(stockQty, maxOrderQty));
+          const isOOS = stockQty <= 0;
+          const atLimit = isOOS || sub.quantity >= maxAllowed;
+          return (
+            <View key={sub.id} style={styles.card}>
+              <View style={styles.rowBetween}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.subTitle}>
+                    {sub.product.name} ({sub.product.unit})
+                  </Text>
+                  <Text style={styles.mutedText}>
+                    Frequency: {sub.frequency} · Max {maxAllowed}/order
+                  </Text>
+                  {isOOS && (
+                    <Text style={styles.oosTag}>Out of stock — quantity increases paused</Text>
+                  )}
+                </View>
+                <View style={styles.stepper}>
+                  <TouchableOpacity
+                    style={[styles.stepBtn, sub.quantity <= 1 && styles.stepBtnDisabled]}
+                    disabled={sub.quantity <= 1}
+                    onPress={() => handleChangeQuantity(sub, sub.quantity - 1)}
+                  >
+                    <Text style={styles.stepText}>-</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.qtyText}>{sub.quantity}</Text>
+                  <TouchableOpacity
+                    style={[styles.stepBtn, atLimit && styles.stepBtnDisabled]}
+                    onPress={() => handleChangeQuantity(sub, sub.quantity + 1)}
+                  >
+                    <Text style={styles.stepText}>+</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
-              <View style={styles.stepper}>
+
+              {sub.pauseStartDate && sub.pauseEndDate && (
+                <View style={styles.pauseBanner}>
+                  <Text style={styles.pauseBannerText}>
+                    Paused: {sub.pauseStartDate} to {sub.pauseEndDate}
+                  </Text>
+                  <TouchableOpacity onPress={() => handleClearPause(sub.id)}>
+                    <Text style={styles.resumeLink}>Resume</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              <View style={styles.btnRow}>
                 <TouchableOpacity
-                  style={styles.stepBtn}
-                  onPress={() => handleChangeQuantity(sub.id, sub.quantity - 1)}
+                  style={styles.skipBtn}
+                  onPress={() => handleSkipTomorrow(sub.id, 'SKIP')}
                 >
-                  <Text style={styles.stepText}>-</Text>
+                  <Text style={styles.skipText}>Skip Tomorrow</Text>
                 </TouchableOpacity>
-                <Text style={styles.qtyText}>{sub.quantity}</Text>
                 <TouchableOpacity
-                  style={styles.stepBtn}
-                  onPress={() => handleChangeQuantity(sub.id, sub.quantity + 1)}
+                  style={styles.outlineBtn}
+                  onPress={() => {
+                    setPauseError(null);
+                    setPauseModalSubId(sub.id);
+                  }}
                 >
-                  <Text style={styles.stepText}>+</Text>
+                  <Text style={styles.outlineText}>Vacation Pause</Text>
                 </TouchableOpacity>
               </View>
             </View>
-
-            {sub.pauseStartDate && sub.pauseEndDate && (
-              <View style={styles.pauseBanner}>
-                <Text style={styles.pauseBannerText}>
-                  Paused: {sub.pauseStartDate} to {sub.pauseEndDate}
-                </Text>
-                <TouchableOpacity onPress={() => handleClearPause(sub.id)}>
-                  <Text style={styles.resumeLink}>Resume</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-
-            <View style={styles.btnRow}>
-              <TouchableOpacity
-                style={styles.skipBtn}
-                onPress={() => handleSkipTomorrow(sub.id, 'SKIP')}
-              >
-                <Text style={styles.skipText}>Skip Tomorrow</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.outlineBtn}
-                onPress={() => setPauseModalSubId(sub.id)}
-              >
-                <Text style={styles.outlineText}>Vacation Pause</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        ))
+          );
+        })
       )}
 
       {/* Delivery Calendar */}
@@ -329,7 +417,10 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
           {INSTRUCTION_PRESETS.map((p) => (
             <TouchableOpacity
               key={p}
-              onPress={() => setInstructions(p)}
+              onPress={() => {
+                setInstructions(p);
+                setInstrError(null);
+              }}
               style={styles.presetChip}
             >
               <Text style={styles.presetText}>{p}</Text>
@@ -338,11 +429,19 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
         </View>
         <TextInput
           value={instructions}
-          onChangeText={setInstructions}
+          onChangeText={(v) => {
+            setInstructions(v);
+            setInstrError(null);
+          }}
           placeholder="Add custom note for your morning rider..."
           style={styles.input}
           multiline
+          maxLength={320}
         />
+        <View style={styles.rowBetween}>
+          <Text style={styles.mutedText}>{instructions.length}/300 chars</Text>
+          {instrError && <Text style={styles.inlineError}>{instrError}</Text>}
+        </View>
         <TouchableOpacity
           style={styles.saveBtn}
           onPress={handleSaveInstructions}
@@ -357,7 +456,7 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
       {/* Support & Complaints */}
       <View style={styles.rowBetween}>
         <Text style={styles.sectionTitle}>Support &amp; Complaints</Text>
-        <TouchableOpacity onPress={() => setComplaintModal(true)}>
+        <TouchableOpacity onPress={() => { setCompError(null); setComplaintModal(true); }}>
           <Text style={styles.raiseLink}>+ Raise Complaint</Text>
         </TouchableOpacity>
       </View>
@@ -389,9 +488,24 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
               Dates are YYYY-MM-DD (IST). Earliest editable: {homeData.cutoffStatus.earliestEditableDate}.
             </Text>
             <Text style={styles.label}>Pause From</Text>
-            <TextInput value={pauseStart} onChangeText={setPauseStart} style={styles.input} />
+            <TextInput
+              value={pauseStart}
+              onChangeText={(v) => {
+                setPauseStart(v);
+                setPauseError(null);
+              }}
+              style={styles.input}
+            />
             <Text style={styles.label}>Pause Until (inclusive)</Text>
-            <TextInput value={pauseEnd} onChangeText={setPauseEnd} style={styles.input} />
+            <TextInput
+              value={pauseEnd}
+              onChangeText={(v) => {
+                setPauseEnd(v);
+                setPauseError(null);
+              }}
+              style={styles.input}
+            />
+            {pauseError && <Text style={styles.inlineError}>{pauseError}</Text>}
             <View style={styles.btnRow}>
               <TouchableOpacity
                 style={styles.outlineBtn}
@@ -432,15 +546,20 @@ export function ScheduleScreen({ homeData, onRefresh }: Props) {
                   ))}
                 </View>
 
-                <Text style={styles.label}>Description</Text>
+                <Text style={styles.label}>Description ({compDesc.trim().length}/5 min chars)</Text>
                 <TextInput
                   value={compDesc}
-                  onChangeText={setCompDesc}
+                  onChangeText={(v) => {
+                    setCompDesc(v);
+                    setCompError(null);
+                  }}
                   placeholder="Describe the issue (e.g. pouch leaked near seal)..."
                   style={[styles.input, styles.textArea]}
                   multiline
+                  maxLength={500}
                   textAlignVertical="top"
                 />
+                {compError && <Text style={styles.inlineError}>{compError}</Text>}
 
                 <Text style={styles.label}>Photo Proof (Optional)</Text>
                 <TouchableOpacity style={styles.photoUploadBtn} onPress={pickComplaintPhoto}>
@@ -608,4 +727,7 @@ const styles = StyleSheet.create({
   },
   catBtnActive: { backgroundColor: '#1B6B3A', borderColor: '#1B6B3A' },
   catBtnText: { fontSize: 10, fontWeight: '800', color: '#334155' },
+  stepBtnDisabled: { opacity: 0.4 },
+  oosTag: { fontSize: 11, fontWeight: '800', color: '#DC2626', marginTop: 2 },
+  inlineError: { fontSize: 12, fontWeight: '700', color: '#DC2626' },
 });

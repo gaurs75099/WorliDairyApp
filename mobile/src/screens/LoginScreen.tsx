@@ -57,15 +57,21 @@ export function LoginScreen({ onLoginSuccess }: Props) {
 
   async function handleRequestOtp() {
     setError(null);
+    const cleanedPhone = phone.replace(/\D/g, '');
+    if (cleanedPhone.length !== 10) {
+      setError('Please enter a valid 10-digit Indian mobile number.');
+      return;
+    }
     setLoading(true);
     try {
       const res = await apiRequest<{ isExistingUser: boolean }>('/auth/request-otp', {
         method: 'POST',
-        body: JSON.stringify({ phone }),
+        body: JSON.stringify({ phone: cleanedPhone }),
       });
+      setPhone(cleanedPhone);
       setIsExisting(res.isExistingUser);
       setOtpSent(true);
-      showToast(`Mock OTP sent to ${phone}. Use 123456.`, 'info');
+      showToast(`Mock OTP sent to ${cleanedPhone}. Use 123456.`, 'info');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to request OTP');
     } finally {
@@ -74,8 +80,24 @@ export function LoginScreen({ onLoginSuccess }: Props) {
   }
 
   async function handleVerifyOtp(overridePhone?: string) {
-    const targetPhone = overridePhone ?? phone;
+    const rawPhone = overridePhone ?? phone;
+    const targetPhone = rawPhone.replace(/\D/g, '');
     setError(null);
+    if (targetPhone.length !== 10) {
+      setError('Please enter a valid 10-digit mobile number.');
+      return;
+    }
+    if (!overridePhone) {
+      const cleanOtp = otp.trim();
+      if (!/^\d{6}$/.test(cleanOtp)) {
+        setError('Please enter a valid 6-digit OTP (use 123456).');
+        return;
+      }
+      if (!isExisting && name.trim().length < 2) {
+        setError('Please enter your full name (at least 2 characters).');
+        return;
+      }
+    }
     setLoading(true);
     try {
       await withLoading('Signing in...', async () => {
@@ -83,7 +105,7 @@ export function LoginScreen({ onLoginSuccess }: Props) {
           method: 'POST',
           body: JSON.stringify({
             phone: targetPhone,
-            otp: otp.trim() || '123456',
+            otp: overridePhone ? '123456' : otp.trim(),
             ...(name.trim() ? { name: name.trim() } : {}),
           }),
         });
