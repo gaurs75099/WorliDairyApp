@@ -48,8 +48,10 @@ interface WalletPayload {
 
 interface CheckoutOrder {
   orderId: string;
+  razorpayServerOrderId?: string | null;
   amountPaise: number;
   keyId: string;
+  checkoutMode?: 'ORDER' | 'DIRECT_RAZORPAY' | 'MOCK';
   mockMode: boolean;
   fallbackNotice?: string | null;
   prefill?: { name: string; email: string; contact: string };
@@ -174,13 +176,12 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
         showToast('Unable to initialize Razorpay Checkout. Please check your connection.', 'error');
         return;
       }
-      const rzp = new win.Razorpay({
+      const checkoutOptions: Record<string, unknown> = {
         key: order.keyId,
         amount: order.amountPaise,
         currency: 'INR',
         name: 'Worli Dairy',
         description: 'Prepaid Wallet Recharge',
-        order_id: order.orderId,
         prefill: {
           name: order.prefill?.name || payerName.trim(),
           contact: order.prefill?.contact || payerPhone.replace(/\D/g, ''),
@@ -188,20 +189,24 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
         },
         theme: { color: '#1B6B3A' },
         handler: (response: {
-          razorpay_order_id: string;
+          razorpay_order_id?: string;
           razorpay_payment_id: string;
-          razorpay_signature: string;
+          razorpay_signature?: string;
         }) => {
           verifyPayment(
-            response.razorpay_order_id,
+            response.razorpay_order_id || order.orderId,
             response.razorpay_payment_id,
-            response.razorpay_signature
+            response.razorpay_signature || ''
           );
         },
         modal: {
           ondismiss: () => showToast('Payment cancelled by user.', 'info'),
         },
-      });
+      };
+      if (order.razorpayServerOrderId) {
+        checkoutOptions.order_id = order.razorpayServerOrderId;
+      }
+      const rzp = new win.Razorpay(checkoutOptions);
       rzp.on?.('payment.failed', (resp) => {
         showToast(
           resp?.error?.description || 'Payment failed. Wallet was not charged.',
@@ -298,7 +303,7 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
             currency: "INR",
             name: "Worli Dairy",
             description: "Prepaid Wallet Recharge",
-            order_id: "${checkoutOrder.orderId}",
+            ${checkoutOrder.razorpayServerOrderId ? `order_id: "${checkoutOrder.razorpayServerOrderId}",` : ''}
             prefill: ${JSON.stringify({
               name: checkoutOrder.prefill?.name || payerName.trim(),
               contact: checkoutOrder.prefill?.contact || payerPhone.replace(/\D/g, ''),
@@ -541,9 +546,9 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
                   const msg = JSON.parse(e.nativeEvent.data);
                   if (msg.type === 'SUCCESS') {
                     verifyPayment(
-                      msg.data.razorpay_order_id,
+                      msg.data.razorpay_order_id || checkoutOrder.orderId,
                       msg.data.razorpay_payment_id,
-                      msg.data.razorpay_signature
+                      msg.data.razorpay_signature || ''
                     );
                   } else if (msg.type === 'FAILED') {
                     setCheckoutOrder(null);

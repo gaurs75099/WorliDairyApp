@@ -105,6 +105,8 @@ export async function createRazorpayRechargeOrder(input: {
 
   const { keyId, keySecret, allowTestFallback, isConfigured } = getRazorpayConfig();
   let razorpayOrderId: string;
+  let razorpayServerOrderId: string | null = null;
+  let checkoutMode: 'ORDER' | 'DIRECT_RAZORPAY' | 'MOCK' = 'ORDER';
   let mockMode = false;
   let fallbackNotice: string | null = null;
 
@@ -125,6 +127,8 @@ export async function createRazorpayRechargeOrder(input: {
         },
       });
       razorpayOrderId = rpOrder.id;
+      razorpayServerOrderId = rpOrder.id;
+      checkoutMode = 'ORDER';
     } catch (err: unknown) {
       const rpErr = err as { statusCode?: number; error?: { code?: string; description?: string }; message?: string };
       const detail =
@@ -139,15 +143,16 @@ export async function createRazorpayRechargeOrder(input: {
           rpErr?.statusCode === 403 ||
           (rpErr?.statusCode === 400 && detail.toLowerCase().includes('access denied')))
       ) {
-        mockMode = true;
-        razorpayOrderId = `order_mock_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-        fallbackNotice =
-          'Razorpay Test Key returned Access Denied (complete Business Website Details & Payment Gateway activation in Razorpay Dashboard). Using built-in Test Mode Checkout for now.';
+        checkoutMode = 'DIRECT_RAZORPAY';
+        mockMode = false;
+        razorpayServerOrderId = null;
+        razorpayOrderId = `order_direct_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       } else {
         throw new RazorpayVerificationError(`Razorpay error: ${detail}`);
       }
     }
   } else {
+    checkoutMode = 'MOCK';
     mockMode = true;
     razorpayOrderId = `order_mock_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
   }
@@ -165,9 +170,11 @@ export async function createRazorpayRechargeOrder(input: {
 
   return {
     orderId: orderRecord.razorpayOrderId,
+    razorpayServerOrderId,
     amountPaise: orderRecord.amountPaise,
     currency: 'INR',
-    keyId: isConfigured && !mockMode ? keyId : 'rzp_test_mock_key',
+    keyId: checkoutMode === 'MOCK' ? 'rzp_test_mock_key' : keyId,
+    checkoutMode,
     mockMode,
     fallbackNotice,
     prefill: {
@@ -220,7 +227,51 @@ export async function verifyAndCreditRazorpayPayment(input: {
     throw new RazorpayVerificationError('Order does not belong to this account');
   }
 
-  const { keySecret, allowTestFallback, isConfigured } = getRazorpayConfig();
+  const { keyId, keySecret, allowTestFallback, isConfigured } = getRazorpayConfig();
+
+  // Direct Test Mode (official Razorpay Checkout without server order_id when Dashboard IP whitelist blocks server orders API)
+  if (
+    order.razorpayOrderId.startsWith('order_direct_') &&
+    allowTestFallback &&
+    keyId.startsWith('rzp_test_') &&
+    !input.overrideSecretForTest
+  ) {
+    if (!/^pay_[A-Za-z0-9]{8,}$/.test(input.razorpayPaymentId)) {
+      throw new RazorpayVerificationError('Invalid Razorpay payment ID');
+    }
+    try {
+      const client = new Razorpay({ key_id: keyId, key_secret: keySecret });
+      const fetched = (await client.payments.fetch(input.razorpayPaymentId)) as {
+        amount?: number;
+        status?: string;
+      };
+      if (fetched.status === 'failed') {
+        throw new RazorpayVerificationError('Razorpay payment failed');
+      }
+      if (typeof fetched.amount === 'number' && fetched.amount !== order.amountPaise) {
+        throw new RazorpayVerificationError('Paid amount does not match recharge order');
+      }
+    } catch (err: unknown) {
+      if (err instanceof RazorpayVerificationError) throw err;
+      const rpErr = err as { statusCode?: number; error?: { description?: string } };
+      const detail = (rpErr?.error?.description ?? '').toLowerCase();
+      if (
+        rpErr?.statusCode === 401 ||
+        rpErr?.statusCode === 403 ||
+        (rpErr?.statusCode === 400 && detail.includes('access denied'))
+      ) {
+        console.warn(
+          '[Razorpay payments.fetch Access Denied in Direct Test Mode] Settling using server order record:',
+          order.razorpayOrderId,
+          input.razorpayPaymentId
+        );
+      } else {
+        console.warn('[Razorpay payments.fetch skipped in Direct Test Mode]', err);
+      }
+    }
+    return settleRazorpayOrderIdempotently(order.razorpayOrderId, input.razorpayPaymentId);
+  }
+
   const secretToUse =
     input.overrideSecretForTest ??
     (isConfigured ? keySecret : 'mock_razorpay_test_secret');
