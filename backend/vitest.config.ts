@@ -10,6 +10,10 @@ export default defineConfig({
     env: {
       DATABASE_URL: 'file:./test.db',
       NODE_ENV: 'test',
+      RAZORPAY_KEY_ID: '',
+      RAZORPAY_KEY_SECRET: '',
+      RAZORPAY_WEBHOOK_SECRET: '',
+      RAZORPAY_ALLOW_TEST_FALLBACK: 'false',
     },
   },
 });

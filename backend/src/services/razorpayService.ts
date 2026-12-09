@@ -16,8 +16,9 @@ function getRazorpayConfig() {
   const keyId = (process.env.RAZORPAY_KEY_ID ?? '').trim();
   const keySecret = (process.env.RAZORPAY_KEY_SECRET ?? '').trim();
   const webhookSecret = (process.env.RAZORPAY_WEBHOOK_SECRET ?? '').trim();
+  const allowTestFallback = process.env.RAZORPAY_ALLOW_TEST_FALLBACK === 'true';
   const isConfigured = keyId.length > 0 && keySecret.length > 0;
-  return { keyId, keySecret, webhookSecret, isConfigured };
+  return { keyId, keySecret, webhookSecret, allowTestFallback, isConfigured };
 }
 
 export async function createRazorpayRechargeOrder(input: {
@@ -32,9 +33,10 @@ export async function createRazorpayRechargeOrder(input: {
   const offer = await calculateRechargeOffer(input.userId, input.amountPaise, input.offerCode);
   const bonusPaise = offer?.bonusPaise ?? 0;
 
-  const { keyId, keySecret, isConfigured } = getRazorpayConfig();
+  const { keyId, keySecret, allowTestFallback, isConfigured } = getRazorpayConfig();
   let razorpayOrderId: string;
   let mockMode = false;
+  let fallbackNotice: string | null = null;
 
   if (isConfigured) {
     try {
@@ -57,7 +59,14 @@ export async function createRazorpayRechargeOrder(input: {
         rpErr?.message ||
         JSON.stringify(err);
       console.error('[Razorpay orders.create error]', err);
-      throw new RazorpayVerificationError(`Razorpay error: ${detail}`);
+      if (allowTestFallback && rpErr?.statusCode === 400 && detail.toLowerCase().includes('access denied')) {
+        mockMode = true;
+        razorpayOrderId = `order_mock_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+        fallbackNotice =
+          'Razorpay API returned Access Denied for this key — using built-in Test Mode Checkout until Payment Gateway is activated in Razorpay Dashboard.';
+      } else {
+        throw new RazorpayVerificationError(`Razorpay error: ${detail}`);
+      }
     }
   } else {
     mockMode = true;
@@ -79,8 +88,9 @@ export async function createRazorpayRechargeOrder(input: {
     orderId: orderRecord.razorpayOrderId,
     amountPaise: orderRecord.amountPaise,
     currency: 'INR',
-    keyId: isConfigured ? keyId : 'rzp_test_mock_key',
+    keyId: isConfigured && !mockMode ? keyId : 'rzp_test_mock_key',
     mockMode,
+    fallbackNotice,
     appliedOffer: offer,
     bonusPaise,
     totalWalletCreditPaise: orderRecord.amountPaise + bonusPaise,
@@ -122,7 +132,7 @@ export async function verifyAndCreditRazorpayPayment(input: {
     throw new RazorpayVerificationError('Razorpay order not found');
   }
 
-  const { keySecret, isConfigured } = getRazorpayConfig();
+  const { keySecret, allowTestFallback, isConfigured } = getRazorpayConfig();
   const secretToUse =
     input.overrideSecretForTest ??
     (isConfigured ? keySecret : 'mock_razorpay_test_secret');
@@ -134,7 +144,7 @@ export async function verifyAndCreditRazorpayPayment(input: {
   );
 
   const allowMockPass =
-    !isConfigured &&
+    (!isConfigured || allowTestFallback) &&
     !input.overrideSecretForTest &&
     order.razorpayOrderId.startsWith('order_mock_') &&
     input.razorpaySignature === 'mock_valid_signature';

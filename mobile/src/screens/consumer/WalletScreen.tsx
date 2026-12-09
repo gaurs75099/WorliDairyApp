@@ -47,6 +47,7 @@ interface CheckoutOrder {
   amountPaise: number;
   keyId: string;
   mockMode: boolean;
+  fallbackNotice?: string | null;
   bonusPaise: number;
   totalWalletCreditPaise: number;
   appliedOffer: { code: string; title: string; bonusPaise: number } | null;
@@ -409,6 +410,11 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
             <View style={styles.modalSheet}>
               <Text style={styles.modalTitle}>Razorpay Test Mode Checkout</Text>
               <Text style={styles.offerSub}>Order ID: {checkoutOrder?.orderId}</Text>
+              {checkoutOrder?.fallbackNotice && (
+                <View style={styles.savingPreview}>
+                  <Text style={styles.savingText}>{checkoutOrder.fallbackNotice}</Text>
+                </View>
+              )}
               <Text style={styles.paySummary}>
                 Pay {checkoutOrder ? formatINR(checkoutOrder.amountPaise) : ''}
                 {checkoutOrder && checkoutOrder.bonusPaise > 0
