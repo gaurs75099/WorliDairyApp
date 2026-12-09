@@ -59,11 +59,17 @@ export async function createRazorpayRechargeOrder(input: {
         rpErr?.message ||
         JSON.stringify(err);
       console.error('[Razorpay orders.create error]', err);
-      if (allowTestFallback && rpErr?.statusCode === 400 && detail.toLowerCase().includes('access denied')) {
+      if (
+        allowTestFallback &&
+        keyId.startsWith('rzp_test_') &&
+        (rpErr?.statusCode === 401 ||
+          rpErr?.statusCode === 403 ||
+          (rpErr?.statusCode === 400 && detail.toLowerCase().includes('access denied')))
+      ) {
         mockMode = true;
         razorpayOrderId = `order_mock_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
         fallbackNotice =
-          'Razorpay API returned Access Denied for this key — using built-in Test Mode Checkout until Payment Gateway is activated in Razorpay Dashboard.';
+          'Razorpay Test Key returned Access Denied (complete Business Website Details & Payment Gateway activation in Razorpay Dashboard). Using built-in Test Mode Checkout for now.';
       } else {
         throw new RazorpayVerificationError(`Razorpay error: ${detail}`);
       }
@@ -123,6 +129,7 @@ export async function verifyAndCreditRazorpayPayment(input: {
   razorpayOrderId: string;
   razorpayPaymentId: string;
   razorpaySignature: string;
+  expectedUserId?: string;
   overrideSecretForTest?: string;
 }) {
   const order = await prisma.razorpayOrder.findUnique({
@@ -130,6 +137,9 @@ export async function verifyAndCreditRazorpayPayment(input: {
   });
   if (!order) {
     throw new RazorpayVerificationError('Razorpay order not found');
+  }
+  if (input.expectedUserId && order.userId !== input.expectedUserId) {
+    throw new RazorpayVerificationError('Order does not belong to this account');
   }
 
   const { keySecret, allowTestFallback, isConfigured } = getRazorpayConfig();

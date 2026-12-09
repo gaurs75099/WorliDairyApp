@@ -74,6 +74,7 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
   const [checkoutOrder, setCheckoutOrder] = useState<CheckoutOrder | null>(null);
   const [payMethod, setPayMethod] = useState<'UPI' | 'CARD'>('UPI');
   const [upiId, setUpiId] = useState('success@razorpay');
+  const [upiError, setUpiError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -143,12 +144,18 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
 
   async function openWebRazorpayCheckout(order: CheckoutOrder) {
     const win = window as unknown as {
-      Razorpay?: new (opts: Record<string, unknown>) => { open: () => void };
+      Razorpay?: new (opts: Record<string, unknown>) => {
+        open: () => void;
+        on?: (
+          event: string,
+          cb: (resp: { error?: { description?: string } }) => void
+        ) => void;
+      };
     };
 
     const launch = () => {
       if (!win.Razorpay) {
-        setCheckoutOrder(order);
+        showToast('Unable to initialize Razorpay Checkout. Please check your connection.', 'error');
         return;
       }
       const rzp = new win.Razorpay({
@@ -158,7 +165,8 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
         name: 'Worli Dairy',
         description: 'Prepaid Wallet Recharge',
         order_id: order.orderId,
-        prefill: { name: userName, contact: userPhone },
+        prefill: { name: userName, contact: userPhone, email: 'customer@worlidairy.in' },
+        theme: { color: '#1B6B3A' },
         handler: (response: {
           razorpay_order_id: string;
           razorpay_payment_id: string;
@@ -170,6 +178,15 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
             response.razorpay_signature
           );
         },
+        modal: {
+          ondismiss: () => showToast('Payment cancelled by user.', 'info'),
+        },
+      });
+      rzp.on?.('payment.failed', (resp) => {
+        showToast(
+          resp?.error?.description || 'Payment failed. Wallet was not charged.',
+          'error'
+        );
       });
       rzp.open();
     };
@@ -182,7 +199,8 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
     const script = document.createElement('script');
     script.src = 'https://checkout.razorpay.com/v1/checkout.js';
     script.onload = launch;
-    script.onerror = () => setCheckoutOrder(order);
+    script.onerror = () =>
+      showToast('Unable to reach Razorpay Checkout. Please check your internet connection.', 'error');
     document.body.appendChild(script);
   }
 
@@ -254,7 +272,8 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
             name: "Worli Dairy",
             description: "Prepaid Wallet Recharge",
             order_id: "${checkoutOrder.orderId}",
-            prefill: { name: "${userName}", contact: "${userPhone}" },
+            prefill: { name: "${userName}", contact: "${userPhone}", email: "customer@worlidairy.in" },
+            theme: { color: "#1B6B3A" },
             handler: function (response) {
               window.ReactNativeWebView.postMessage(JSON.stringify({ type: "SUCCESS", data: response }));
             },
@@ -265,6 +284,12 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
             }
           };
           var rzp = new Razorpay(options);
+          rzp.on('payment.failed', function (resp) {
+            window.ReactNativeWebView.postMessage(JSON.stringify({
+              type: "FAILED",
+              message: (resp && resp.error && resp.error.description) || "Payment failed. Wallet was not charged."
+            }));
+          });
           rzp.open();
         </script>
       </body></html>`
@@ -460,8 +485,12 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
                       msg.data.razorpay_payment_id,
                       msg.data.razorpay_signature
                     );
+                  } else if (msg.type === 'FAILED') {
+                    setCheckoutOrder(null);
+                    showToast(msg.message || 'Payment failed. Wallet was not charged.', 'error');
                   } else {
                     setCheckoutOrder(null);
+                    showToast('Payment cancelled by user.', 'info');
                   }
                 }}
               />
@@ -512,12 +541,19 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
               </View>
 
               {payMethod === 'UPI' ? (
-                <TextInput
-                  value={upiId}
-                  onChangeText={setUpiId}
-                  style={styles.input}
-                  placeholder="success@razorpay"
-                />
+                <>
+                  <TextInput
+                    value={upiId}
+                    onChangeText={(v) => {
+                      setUpiId(v);
+                      setUpiError(null);
+                    }}
+                    style={styles.input}
+                    placeholder="success@razorpay (or failure@razorpay)"
+                    autoCapitalize="none"
+                  />
+                  {upiError && <Text style={styles.upiErrorText}>{upiError}</Text>}
+                </>
               ) : (
                 <Text style={styles.offerSub}>
                   Test Visa: 4111 1111 1111 1111 · Exp 12/29 · CVV 123
@@ -527,22 +563,48 @@ export function WalletScreen({ userPhone, userName, onBalanceChanged }: Props) {
               <View style={styles.presetRow}>
                 <TouchableOpacity
                   style={styles.cancelBtn}
-                  onPress={() => setCheckoutOrder(null)}
+                  onPress={() => {
+                    setUpiError(null);
+                    setCheckoutOrder(null);
+                    showToast('Payment cancelled by user.', 'info');
+                  }}
                 >
                   <Text style={styles.cancelText}>Cancel</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
+                  style={styles.failTestBtn}
+                  onPress={() => {
+                    setUpiError(null);
+                    setCheckoutOrder(null);
+                    showToast('Payment failed in Test Mode. Wallet was not charged.', 'error');
+                  }}
+                >
+                  <Text style={styles.failTestText}>Simulate Failure</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
                   style={styles.payBtn}
-                  onPress={() =>
-                    checkoutOrder &&
+                  onPress={() => {
+                    if (!checkoutOrder) return;
+                    if (payMethod === 'UPI') {
+                      const cleanUpi = upiId.trim().toLowerCase();
+                      if (!cleanUpi.includes('@') || cleanUpi.length < 4) {
+                        setUpiError('Enter a valid test UPI ID (e.g. success@razorpay).');
+                        return;
+                      }
+                      if (cleanUpi === 'failure@razorpay') {
+                        setCheckoutOrder(null);
+                        showToast('Test payment failed (failure@razorpay). Wallet was not charged.', 'error');
+                        return;
+                      }
+                    }
                     verifyPayment(
                       checkoutOrder.orderId,
                       `pay_test_${Date.now()}`,
                       'mock_valid_signature'
-                    )
-                  }
+                    );
+                  }}
                 >
-                  <Text style={styles.payBtnText}>Simulate Payment Success</Text>
+                  <Text style={styles.payBtnText}>Pay Now (Test Success)</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -647,11 +709,21 @@ const styles = StyleSheet.create({
   modalTitle: { fontSize: 18, fontWeight: '800', color: '#0F172A' },
   paySummary: { fontSize: 15, fontWeight: '800', color: '#1B6B3A' },
   cancelBtn: {
-    paddingHorizontal: 18,
+    paddingHorizontal: 14,
     borderWidth: 1,
     borderColor: '#CBD5E1',
     borderRadius: 12,
     justifyContent: 'center',
   },
-  cancelText: { fontWeight: '700', color: '#475569' },
+  cancelText: { fontWeight: '700', color: '#475569', fontSize: 12 },
+  failTestBtn: {
+    paddingHorizontal: 12,
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: 12,
+    justifyContent: 'center',
+  },
+  failTestText: { fontWeight: '800', color: '#B91C1C', fontSize: 12 },
+  upiErrorText: { fontSize: 12, fontWeight: '700', color: '#DC2626' },
 });

@@ -926,7 +926,10 @@ consumerRouter.post(
     }
 
     try {
-      const result = await verifyAndCreditRazorpayPayment(parsed.data);
+      const result = await verifyAndCreditRazorpayPayment({
+        ...parsed.data,
+        expectedUserId: req.authUser!.id,
+      });
       res.json({
         ...result,
         message: result.alreadyProcessed
